@@ -1,0 +1,6 @@
+{
+  "name": "SpinCraft — Random Wheel Picker",
+  "description": "Interactive Spin the Wheel random picker with weighted slices, preset templates, URL sharing, and elimination mode.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

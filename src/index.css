@@ -1,0 +1,172 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    --font-sans: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+    --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, monospace;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    color: #111817;
+    scroll-behavior: smooth;
+  }
+
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background-color: #fdf6ef;
+    background-image:
+      radial-gradient(at 6% 12%, rgba(254, 215, 184, 0.88) 0px, transparent 52%),
+      radial-gradient(at 22% 84%, rgba(253, 232, 205, 0.82) 0px, transparent 50%),
+      radial-gradient(at 88% 16%, rgba(187, 247, 208, 0.74) 0px, transparent 54%),
+      radial-gradient(at 80% 86%, rgba(209, 250, 229, 0.85) 0px, transparent 52%),
+      linear-gradient(125deg, #fff4ea 0%, #fef9f2 45%, #ecfdf5 100%);
+    background-attachment: fixed;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+.font-mono-tabular {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.glass-workspace {
+  background: rgba(255, 255, 255, 0.85);
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.92);
+  box-shadow:
+    0 24px 60px -15px rgba(17, 24, 23, 0.08),
+    0 4px 16px -4px rgba(17, 24, 23, 0.04);
+}
+
+@media (min-width: 768px) {
+  .glass-workspace {
+    border-radius: 24px;
+  }
+}
+
+.bento-card {
+  background: #ffffff;
+  border: 1px solid #e5e7eb;
+  border-radius: 18px;
+}
+
+.glass-modal {
+  background: rgba(255, 255, 255, 0.94);
+  backdrop-filter: blur(20px);
+  -webkit-backdrop-filter: blur(20px);
+  border: 1px solid rgba(255, 255, 255, 0.96);
+  box-shadow:
+    0 32px 72px -12px rgba(17, 24, 23, 0.18),
+    0 0 0 1px rgba(17, 24, 23, 0.05);
+}
+
+.floating-dock {
+  background: rgba(255, 255, 255, 0.88);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  border: 1px solid rgba(229, 231, 235, 0.9);
+  box-shadow:
+    0 18px 44px -10px rgba(17, 24, 23, 0.16),
+    0 4px 12px rgba(17, 24, 23, 0.06);
+}
+
+@keyframes dice-tumble {
+  0% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+  25% {
+    transform: translateY(-7px) rotate(-14deg) scale(1.06);
+  }
+  50% {
+    transform: translateY(2px) rotate(12deg) scale(0.97);
+  }
+  75% {
+    transform: translateY(-5px) rotate(-8deg) scale(1.04);
+  }
+  100% {
+    transform: translateY(0) rotate(0deg) scale(1);
+  }
+}
+
+.animate-dice-tumble {
+  animation: dice-tumble 240ms cubic-bezier(0.34, 1.56, 0.64, 1) infinite;
+}
+
+@keyframes float-reaction {
+  0% {
+    opacity: 0;
+    transform: translateY(16px) scale(0.7);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(-10px) scale(1.1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-110px) scale(0.95);
+  }
+}
+
+.animate-float-reaction {
+  animation: float-reaction 1.6s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+}
+
+@keyframes celebratory-glow {
+  0%, 100% {
+    box-shadow: 0 0 0 2px rgba(16, 185, 129, 0.45), 0 12px 30px -6px rgba(245, 158, 11, 0.25);
+  }
+  50% {
+    box-shadow: 0 0 0 4px rgba(245, 158, 11, 0.55), 0 16px 38px -4px rgba(16, 185, 129, 0.35);
+  }
+}
+
+.celebrate-card-glow {
+  animation: celebratory-glow 1.2s ease-in-out infinite;
+}
+
+@keyframes life-loss-shake {
+  0%, 100% {
+    transform: translateX(0);
+    box-shadow: 0 0 0 0 rgba(225, 29, 72, 0);
+  }
+  15% {
+    transform: translateX(-6px);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.35);
+    border-color: #f43f5e;
+  }
+  30% {
+    transform: translateX(6px);
+  }
+  45% {
+    transform: translateX(-5px);
+    box-shadow: 0 0 0 3px rgba(225, 29, 72, 0.28);
+  }
+  60% {
+    transform: translateX(4px);
+  }
+  75% {
+    transform: translateX(-2px);
+  }
+}
+
+.animate-life-loss-shake {
+  animation: life-loss-shake 520ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
