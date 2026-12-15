@@ -1,5 +1,15 @@
 import { useEffect, useRef, useState } from 'react';
-import { Crown, Flame, Heart, RefreshCw, Share2, Skull, Trophy } from 'lucide-react';
+import {
+  Banknote,
+  Clock,
+  Crown,
+  Dices,
+  Flame,
+  Lock,
+  RefreshCw,
+  Share2,
+} from 'lucide-react';
+import { getPlayerTotalWealth } from '../shared/ceeLoEngine';
 import type { PlayerState, StakesMode, TableState } from '../shared/ceeLoEngine';
 import { soundEngine } from '../utils/soundEngine';
 import { CircularDicePitCanvas } from './CircularDicePitCanvas';
@@ -12,6 +22,13 @@ interface GameTableProps {
   rerollCooldownActive: boolean;
   canPassBankNow: boolean;
   canNextRound: boolean;
+  draftBankPot: number;
+  onDraftBankPotChange: (amount: number) => void;
+  onLockBankPot: (amount: number) => void;
+  onUnlockBankPot: () => void;
+  challengerBet: number;
+  onChallengerBetChange: (amount: number) => void;
+  turnSecondsLeft: number | null;
   onRoll: () => void;
   onPassBank: () => void;
   onNextRound: () => void;
@@ -19,10 +36,14 @@ interface GameTableProps {
   onPhysicsSettled: (rollId: string) => void;
 }
 
-function getResultBadge(player: PlayerState, isBanker: boolean) {
+function getResultBadge(
+  player: PlayerState,
+  isBanker: boolean,
+  stakesMode: StakesMode
+) {
   if (player.eliminated || player.roundResult === 'eliminated') {
     return {
-      text: '💀 Eliminated',
+      text: '💸 Out — Bystander',
       cls: 'bg-gray-100 text-gray-500 border-gray-200',
     };
   }
@@ -30,6 +51,12 @@ function getResultBadge(player: PlayerState, isBanker: boolean) {
     return {
       text: 'Rolling…',
       cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+    };
+  }
+  if (player.roundResult === 'skipped') {
+    return {
+      text: '⏱️ Passed (15s)',
+      cls: 'bg-amber-50 text-amber-800 border-amber-200',
     };
   }
   if (player.roundResult === 'unmatched') {
@@ -45,14 +72,16 @@ function getResultBadge(player: PlayerState, isBanker: boolean) {
     };
   }
   if (player.roundResult === 'won') {
+    const amt = Math.abs(player.roundDelta || player.lastCashDelta);
     return {
-      text: `Won +${player.roundDelta || 1}`,
+      text: stakesMode === 'money' && amt > 0 ? `Won +$${amt}` : 'Won',
       cls: 'bg-emerald-50 text-emerald-700 border-emerald-200',
     };
   }
   if (player.roundResult === 'lost') {
+    const amt = Math.abs(player.lastCashDelta || player.roundDelta);
     return {
-      text: 'Lost',
+      text: stakesMode === 'money' && amt > 0 ? `Lost -$${amt}` : 'Lost',
       cls: 'bg-rose-50 text-rose-700 border-rose-200',
     };
   }
@@ -80,44 +109,6 @@ function getResultBadge(player: PlayerState, isBanker: boolean) {
   };
 }
 
-function LivesIndicator({ lives, eliminated }: { lives: number; eliminated: boolean }) {
-  if (eliminated || lives <= 0) {
-    return (
-      <span className="inline-flex items-center gap-1 text-[11px] font-bold text-gray-500">
-        <Skull className="h-3 w-3" aria-hidden="true" />
-        <span>0 left</span>
-      </span>
-    );
-  }
-
-  if (lives <= 5) {
-    return (
-      <span
-        className="inline-flex items-center gap-0.5"
-        aria-label={`${lives} ${lives === 1 ? 'life' : 'lives'} remaining`}
-      >
-        {Array.from({ length: lives }).map((_, idx) => (
-          <Heart
-            key={idx}
-            className="h-3.5 w-3.5 fill-rose-500 text-rose-500"
-            aria-hidden="true"
-          />
-        ))}
-      </span>
-    );
-  }
-
-  return (
-    <span
-      className="inline-flex items-center gap-1 rounded-full bg-rose-50 border border-rose-200 px-2 py-0.5 text-[11px] font-mono-tabular font-extrabold text-rose-700"
-      aria-label={`${lives} lives remaining`}
-    >
-      <Heart className="h-3 w-3 fill-rose-500 text-rose-500" aria-hidden="true" />
-      <span>{lives}</span>
-    </span>
-  );
-}
-
 function SeatCard({
   player,
   isBanker,
@@ -125,6 +116,7 @@ function SeatCard({
   isRolling,
   isLocalUser,
   stakesMode,
+  bankPot,
 }: {
   player: PlayerState;
   isBanker: boolean;
@@ -132,25 +124,26 @@ function SeatCard({
   isRolling: boolean;
   isLocalUser: boolean;
   stakesMode: StakesMode;
+  bankPot: number;
 }) {
   const [shaking, setShaking] = useState(false);
-  const lastShakenRollRef = useRef<string | null>(player.lostLifeRollId);
+  const lastShakenRollRef = useRef<string | null>(player.cashLossRollId);
 
   useEffect(() => {
     if (
-      stakesMode === 'lives' &&
-      player.lostLifeRollId &&
-      player.lostLifeRollId !== lastShakenRollRef.current
+      stakesMode === 'money' &&
+      player.cashLossRollId &&
+      player.cashLossRollId !== lastShakenRollRef.current
     ) {
-      lastShakenRollRef.current = player.lostLifeRollId;
+      lastShakenRollRef.current = player.cashLossRollId;
       setShaking(true);
       const timer = setTimeout(() => setShaking(false), 620);
       return () => clearTimeout(timer);
     }
-  }, [player.lostLifeRollId, stakesMode]);
+  }, [player.cashLossRollId, stakesMode]);
 
   const celebrated = Boolean(player.outcome?.isCelebration && !isRolling);
-  const badge = getResultBadge(player, isBanker);
+  const badge = getResultBadge(player, isBanker, stakesMode);
 
   return (
     <article
@@ -179,7 +172,7 @@ function SeatCard({
               }`}
               title={
                 player.eliminated
-                  ? 'Eliminated'
+                  ? 'Out — Bystander'
                   : player.online
                   ? 'Online'
                   : 'Offline'
@@ -190,7 +183,7 @@ function SeatCard({
             </span>
           </div>
           <div className="mt-0.5 flex items-center gap-1 flex-wrap">
-            {isBanker && (
+            {isBanker && !player.eliminated && (
               <span className="inline-flex items-center gap-0.5 rounded-full bg-gradient-to-r from-amber-100 to-emerald-100 border border-amber-300/80 px-1.5 py-0.5 text-[10px] font-extrabold text-[#111817]">
                 <Crown className="h-2.5 w-2.5 text-amber-600" aria-hidden="true" />
                 <span>BANKER</span>
@@ -202,19 +195,28 @@ function SeatCard({
           </div>
         </div>
 
-        {stakesMode === 'lives' ? (
+        {stakesMode === 'money' && (
           <div className="shrink-0 flex flex-col items-end gap-0.5">
-            <LivesIndicator lives={player.lives} eliminated={player.eliminated} />
-            {shaking && (
+            <span
+              className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono-tabular text-[11px] font-extrabold whitespace-nowrap ${
+                player.eliminated
+                  ? 'bg-gray-100 border-gray-200 text-gray-500'
+                  : 'bg-emerald-50 border-emerald-200 text-emerald-800'
+              }`}
+            >
+              <span>💰 ${player.cash}</span>
+            </span>
+            {isBanker && bankPot > 0 && !player.eliminated && (
+              <span className="text-[9px] font-bold text-[#6B7280] leading-none">
+                Reserve
+              </span>
+            )}
+            {shaking && player.lastCashDelta < 0 && (
               <span className="text-[10px] font-extrabold text-rose-600 leading-none">
-                -1 ❤️
+                -${Math.abs(player.lastCashDelta)}
               </span>
             )}
           </div>
-        ) : (
-          <span className="font-mono-tabular text-xs font-extrabold text-[#111817] whitespace-nowrap shrink-0">
-            {player.score} pts
-          </span>
         )}
       </div>
 
@@ -251,6 +253,13 @@ export function GameTable({
   rerollCooldownActive,
   canPassBankNow,
   canNextRound,
+  draftBankPot,
+  onDraftBankPotChange,
+  onLockBankPot,
+  onUnlockBankPot,
+  challengerBet,
+  onChallengerBetChange,
+  turnSecondsLeft,
   onRoll,
   onPassBank,
   onNextRound,
@@ -300,11 +309,15 @@ export function GameTable({
       : null;
 
   const sortedLeaderboard = [...table.players].sort((a, b) => {
-    if (table.stakesMode === 'lives') {
+    if (table.stakesMode === 'money') {
       if (a.eliminated !== b.eliminated) return a.eliminated ? 1 : -1;
-      if (b.lives !== a.lives) return b.lives - a.lives;
+      const wealthA = getPlayerTotalWealth(a, table.bankerId, table.bankPot);
+      const wealthB = getPlayerTotalWealth(b, table.bankerId, table.bankPot);
+      if (wealthB !== wealthA) return wealthB - wealthA;
     }
-    return b.score - a.score;
+    if (a.id === table.bankerId && b.id !== table.bankerId) return -1;
+    if (b.id === table.bankerId && a.id !== table.bankerId) return 1;
+    return 0;
   });
 
   const isYourTurnLive =
@@ -312,13 +325,48 @@ export function GameTable({
     localClientId !== null &&
     table.activeTurnPlayerId === localClientId;
 
+  const isLocalBankerControl =
+    table.mode === 'local' ||
+    (localClientId !== null && table.bankerId === localClientId);
+
+  const isMoneyMode = table.stakesMode === 'money';
+  const showBankerPotSetup =
+    isMoneyMode &&
+    table.phase === 'banker_roll' &&
+    !table.bankerHasRolled &&
+    !table.bankPotLocked &&
+    table.players.length >= 2;
+
+  const totalBankerWealth = banker ? banker.cash + table.bankPot : 0;
+  const clampedDraftPot = Math.max(
+    1,
+    Math.min(Math.max(1, totalBankerWealth), Math.round(draftBankPot || 1))
+  );
+
+  const showChallengerBetControls =
+    isMoneyMode &&
+    table.phase === 'challengers_roll' &&
+    canRollNow &&
+    !isReroll &&
+    !isPitRolling &&
+    activePlayer !== null &&
+    table.bankPot > 0;
+
+  const maxChallengerBet = activePlayer
+    ? Math.min(activePlayer.cash, table.bankPot)
+    : 1;
+  const clampedChallengerBet = Math.max(
+    1,
+    Math.min(Math.max(1, maxChallengerBet), Math.round(challengerBet || 1))
+  );
+
   const seatCount = table.players.length;
   const arenaMinHeight =
     seatCount > 8
-      ? 'md:min-h-[690px]'
+      ? 'md:min-h-[710px]'
       : seatCount > 5
-      ? 'md:min-h-[640px]'
-      : 'md:min-h-[590px]';
+      ? 'md:min-h-[660px]'
+      : 'md:min-h-[620px]';
 
   const rollBtnDisabled = !canRollNow || isPitRolling || rerollCooldownActive;
 
@@ -337,6 +385,21 @@ export function GameTable({
             </div>
             <span className="font-mono-tabular text-xs font-bold text-emerald-700 whitespace-nowrap shrink-0">
               [{table.lastCelebration.dice.join(' - ')}]
+            </span>
+          </div>
+        </div>
+      )}
+
+      {/* 15-Second Pace-of-Play Skip Notice */}
+      {table.lastSkippedNotice && table.phase === 'challengers_roll' && (
+        <div
+          role="status"
+          className="rounded-2xl border border-amber-200 bg-amber-50/90 px-4 py-2 flex items-center justify-between gap-3 text-xs font-bold text-amber-900"
+        >
+          <div className="flex items-center gap-2">
+            <Clock className="h-3.5 w-3.5 text-amber-600 shrink-0" aria-hidden="true" />
+            <span>
+              {table.lastSkippedNotice.playerName} took over 15s — Banker passed them to keep the table moving!
             </span>
           </div>
         </div>
@@ -397,7 +460,9 @@ export function GameTable({
                 aria-hidden="true"
               />
               <span className="text-sm font-extrabold text-[#111817]">
-                {table.mode === 'local'
+                {showBankerPotSetup
+                  ? `${banker?.name ?? 'Banker'}: Lock The Bank Pot before rolling`
+                  : table.mode === 'local'
                   ? `Pass device to ${activePlayer.name} — ${activePlayer.name}'s Turn`
                   : isYourTurnLive
                   ? `Your Turn (${activePlayer.name}) — Tap ${
@@ -406,17 +471,33 @@ export function GameTable({
                   : `${activePlayer.name}'s Turn`}
               </span>
             </div>
-            <span className="text-xs font-semibold text-[#6B7280] tabular-nums">
-              Round {table.roundNumber} ·{' '}
-              {table.phase === 'banker_roll'
-                ? 'Banker Sets the Hand'
-                : targetHandText ?? 'Target: —'}
-            </span>
+
+            <div className="flex items-center gap-2.5">
+              {table.phase === 'challengers_roll' && turnSecondsLeft !== null && !isPitRolling && (
+                <span
+                  className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-mono-tabular font-extrabold ${
+                    turnSecondsLeft <= 5
+                      ? 'bg-rose-50 border-rose-300 text-rose-700 animate-pulse'
+                      : 'bg-amber-50 border-amber-200 text-amber-800'
+                  }`}
+                  title="Challenger must roll within 15 seconds or Banker passes them"
+                >
+                  <Clock className="h-3 w-3" aria-hidden="true" />
+                  <span>{turnSecondsLeft}s</span>
+                </span>
+              )}
+              <span className="text-xs font-semibold text-[#6B7280] tabular-nums">
+                Round {table.roundNumber} ·{' '}
+                {table.phase === 'banker_roll'
+                  ? 'Banker Sets the Hand'
+                  : targetHandText ?? 'Target: —'}
+              </span>
+            </div>
           </div>
         )
       )}
 
-      {/* Main Content Split: Circular Dice Arena + Leaderboard & 300x250 Ad */}
+      {/* Main Content Split: Circular Dice Arena + Standings & 300x250 Ad */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left/Main: Circular Dice Arena */}
         <section aria-label="Circular Dice Arena" className="lg:col-span-8 space-y-5">
@@ -430,12 +511,23 @@ export function GameTable({
             />
 
             {/* Central Circular Rigid-Body Physics Dice Pit */}
-            <div className="relative z-10 flex flex-col items-center justify-center text-center">
+            <div className="relative z-10 flex flex-col items-center justify-center text-center w-full max-w-[330px]">
+              {/* Top Center Bank + Live Bank Pot Pill */}
               <div className="mb-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full bg-white/95 border border-gray-200 px-3.5 py-1 text-[11px] font-bold text-[#111817] shadow-2xs">
                 <Crown className="h-3 w-3 text-amber-600" aria-hidden="true" />
-                <span className="truncate max-w-[140px]">
+                <span className="truncate max-w-[115px]">
                   Bank: {banker?.name ?? '—'}
                 </span>
+                {isMoneyMode && (
+                  <>
+                    <span className="text-gray-300" aria-hidden="true">
+                      ·
+                    </span>
+                    <span className="font-mono-tabular font-extrabold text-emerald-700">
+                      💰 Bank Pot: ${table.bankPotLocked ? table.bankPot : clampedDraftPot}
+                    </span>
+                  </>
+                )}
                 {targetHandText && (
                   <>
                     <span className="text-gray-300" aria-hidden="true">
@@ -457,55 +549,223 @@ export function GameTable({
                 onPhysicsSettled={onPhysicsSettled}
               />
 
-              {/* Center Status Badge + Interactive Roll / Roll Again Controls */}
-              <div className="mt-2.5 flex flex-col items-center gap-2 min-h-[54px]">
-                {table.lastUnmatchedNotice && !isPitRolling ? (
-                  <div
-                    role="status"
-                    className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-300 px-3.5 py-1 text-xs font-extrabold text-amber-900 shadow-2xs"
-                  >
-                    <span>
-                      No Point ([{table.lastUnmatchedNotice.dice.join('-')}]) — Roll Again!
-                    </span>
-                  </div>
-                ) : (
-                  <div className="text-xs font-bold text-[#111817]">
-                    {isPitRolling
-                      ? `${displayRoller?.name ?? 'Player'} rolling…`
-                      : pitOutcome
-                      ? `${displayRoller?.name}: ${pitOutcome.label}`
-                      : activePlayer
-                      ? `${activePlayer.name} to roll`
-                      : 'Round Complete'}
-                  </div>
-                )}
+              {/* Center Status Badge + Set Bank Pot / Bet Controls / Roll Controls */}
+              <div className="mt-2.5 flex flex-col items-center gap-2 w-full min-h-[60px]">
+                {showBankerPotSetup ? (
+                  isLocalBankerControl ? (
+                    <div className="w-full rounded-2xl border border-emerald-200 bg-white/95 p-3 shadow-xs space-y-2.5 text-left">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-extrabold text-[#111817]">
+                          💰 Set the Bank Pot
+                        </span>
+                        <span className="font-mono-tabular text-[11px] font-bold text-emerald-700">
+                          Reserve: ${totalBankerWealth - clampedDraftPot}
+                        </span>
+                      </div>
 
-                {(canRollNow || canPassBankNow) && (
-                  <div className="flex items-center justify-center gap-2">
-                    {canRollNow && (
-                      <button
-                        type="button"
-                        onClick={onRoll}
-                        disabled={rollBtnDisabled}
-                        className="rounded-full bg-[#059669] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#047857] disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                      <input
+                        type="range"
+                        min={1}
+                        max={Math.max(1, totalBankerWealth)}
+                        step={1}
+                        value={clampedDraftPot}
+                        onChange={(e) =>
+                          onDraftBankPotChange(Number(e.target.value))
+                        }
+                        aria-label="Bank Pot amount"
+                        className="w-full accent-[#059669] cursor-pointer"
+                      />
+
+                      <div className="flex flex-wrap items-center justify-center gap-1">
+                        {[5, 10, 25].map((amt) => (
+                          <button
+                            key={amt}
+                            type="button"
+                            disabled={amt > totalBankerWealth}
+                            onClick={() => onDraftBankPotChange(amt)}
+                            className={`rounded-full px-2.5 py-1 text-[10px] font-bold tabular-nums transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                              clampedDraftPot === amt
+                                ? 'bg-[#059669] text-white'
+                                : 'bg-gray-100 text-[#111817] hover:bg-gray-200'
+                            }`}
+                          >
+                            ${amt}
+                          </button>
+                        ))}
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onDraftBankPotChange(
+                              Math.max(1, Math.floor(totalBankerWealth / 2))
+                            )
+                          }
+                          className="rounded-full bg-gray-100 px-2.5 py-1 text-[10px] font-bold text-[#111817] hover:bg-gray-200 cursor-pointer"
+                        >
+                          Half
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onDraftBankPotChange(totalBankerWealth)}
+                          className={`rounded-full px-2.5 py-1 text-[10px] font-bold transition-colors cursor-pointer ${
+                            clampedDraftPot === totalBankerWealth
+                              ? 'bg-amber-500 text-white'
+                              : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                          }`}
+                        >
+                          All-In
+                        </button>
+                      </div>
+
+                      <div className="flex items-center justify-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onLockBankPot(clampedDraftPot)}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-[#059669] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#047857] shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                        >
+                          <Lock className="h-3 w-3" aria-hidden="true" />
+                          <span>Lock ${clampedDraftPot} Pot</span>
+                        </button>
+                        {canPassBankNow && (
+                          <button
+                            type="button"
+                            onClick={onPassBank}
+                            className="rounded-full bg-[#18181B] px-3 py-1.5 text-[11px] font-semibold text-white hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Pass Bank
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="rounded-full bg-white/95 border border-gray-200 px-3.5 py-1.5 text-xs font-bold text-[#6B7280]">
+                      Waiting for {banker?.name} to lock The Bank Pot…
+                    </div>
+                  )
+                ) : (
+                  <>
+                    {table.lastUnmatchedNotice && !isPitRolling ? (
+                      <div
+                        role="status"
+                        className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-300 px-3.5 py-1 text-xs font-extrabold text-amber-900 shadow-2xs"
                       >
-                        {rerollCooldownActive
-                          ? 'No Point — Wait…'
-                          : isReroll
-                          ? '🎲 Roll Again'
-                          : '🎲 Roll Dice'}
-                      </button>
+                        <span>
+                          No Point ([{table.lastUnmatchedNotice.dice.join('-')}]) — Roll Again!
+                        </span>
+                      </div>
+                    ) : (
+                      <div className="text-xs font-bold text-[#111817]">
+                        {isPitRolling
+                          ? `${displayRoller?.name ?? 'Player'} rolling${
+                              isMoneyMode && table.activeRoll?.betAmount
+                                ? ` ($${table.activeRoll.betAmount})`
+                                : ''
+                            }…`
+                          : pitOutcome
+                          ? `${displayRoller?.name}: ${pitOutcome.label}`
+                          : activePlayer
+                          ? `${activePlayer.name} to roll`
+                          : 'Round Complete'}
+                      </div>
                     )}
-                    {canPassBankNow && (
-                      <button
-                        type="button"
-                        onClick={onPassBank}
-                        className="rounded-full bg-[#18181B] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap"
-                      >
-                        Pass Bank
-                      </button>
+
+                    {/* Challenger Bet Selector against Live Bank Pot */}
+                    {showChallengerBetControls && (
+                      <div className="w-full rounded-2xl border border-emerald-200 bg-white/95 px-3 py-2 shadow-xs space-y-1.5">
+                        <div className="flex items-center justify-between text-[11px] font-bold">
+                          <span className="text-[#111817]">
+                            Your Bet vs Bank Pot
+                          </span>
+                          <span className="font-mono-tabular text-emerald-700">
+                            ${clampedChallengerBet} (Max ${maxChallengerBet})
+                          </span>
+                        </div>
+                        <div className="flex flex-wrap items-center justify-center gap-1">
+                          {[5, 10, 25].map((amt) => (
+                            <button
+                              key={amt}
+                              type="button"
+                              disabled={amt > maxChallengerBet}
+                              onClick={() => onChallengerBetChange(amt)}
+                              className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold tabular-nums transition-colors cursor-pointer disabled:opacity-35 disabled:cursor-not-allowed ${
+                                clampedChallengerBet === amt
+                                  ? 'bg-[#059669] text-white'
+                                  : 'bg-gray-100 text-[#111817] hover:bg-gray-200'
+                              }`}
+                            >
+                              ${amt}
+                            </button>
+                          ))}
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onChallengerBetChange(
+                                Math.max(1, Math.floor(maxChallengerBet / 2))
+                              )
+                            }
+                            className="rounded-full bg-gray-100 px-2.5 py-0.5 text-[10px] font-bold text-[#111817] hover:bg-gray-200 cursor-pointer"
+                          >
+                            Half
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onChallengerBetChange(maxChallengerBet)}
+                            className={`rounded-full px-2.5 py-0.5 text-[10px] font-bold transition-colors cursor-pointer ${
+                              clampedChallengerBet === maxChallengerBet
+                                ? 'bg-amber-500 text-white'
+                                : 'bg-amber-50 text-amber-900 border border-amber-200 hover:bg-amber-100'
+                            }`}
+                          >
+                            Match Pot
+                          </button>
+                        </div>
+                      </div>
                     )}
-                  </div>
+
+                    {(canRollNow || canPassBankNow) && (
+                      <div className="flex flex-wrap items-center justify-center gap-2">
+                        {canRollNow && (
+                          <button
+                            type="button"
+                            onClick={onRoll}
+                            disabled={rollBtnDisabled}
+                            className="rounded-full bg-[#059669] px-4 py-1.5 text-xs font-bold text-white hover:bg-[#047857] disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed shadow-xs transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            {rerollCooldownActive
+                              ? 'No Point — Wait…'
+                              : isReroll
+                              ? isMoneyMode && activePlayer?.currentBet
+                                ? `🎲 Roll Again ($${activePlayer.currentBet})`
+                                : '🎲 Roll Again'
+                              : showChallengerBetControls
+                              ? `🎲 Roll for $${clampedChallengerBet}`
+                              : '🎲 Roll Dice'}
+                          </button>
+                        )}
+                        {isMoneyMode &&
+                          table.phase === 'banker_roll' &&
+                          !table.bankerHasRolled &&
+                          table.bankPotLocked &&
+                          isLocalBankerControl && (
+                            <button
+                              type="button"
+                              onClick={onUnlockBankPot}
+                              className="rounded-full bg-white border border-gray-300 px-3 py-1.5 text-[11px] font-semibold text-[#111817] hover:bg-gray-50 transition-colors cursor-pointer whitespace-nowrap"
+                            >
+                              Edit Pot
+                            </button>
+                          )}
+                        {canPassBankNow && (
+                          <button
+                            type="button"
+                            onClick={onPassBank}
+                            className="rounded-full bg-[#18181B] px-3.5 py-1.5 text-[11px] font-semibold text-white hover:bg-zinc-800 transition-colors cursor-pointer whitespace-nowrap"
+                          >
+                            Pass Bank
+                          </button>
+                        )}
+                      </div>
+                    )}
+                  </>
                 )}
               </div>
             </div>
@@ -529,7 +789,7 @@ export function GameTable({
                       transform: 'translate(-50%, -50%)',
                     }}
                     className={`absolute z-20 ${
-                      seatCount > 8 ? 'w-[144px]' : 'w-[158px] lg:w-[168px]'
+                      seatCount > 8 ? 'w-[144px]' : 'w-[162px] lg:w-[172px]'
                     }`}
                   >
                     <SeatCard
@@ -539,6 +799,7 @@ export function GameTable({
                       isRolling={table.activeRoll?.playerId === player.id}
                       isLocalUser={player.id === localClientId}
                       stakesMode={table.stakesMode}
+                      bankPot={table.bankPot}
                     />
                   </div>
                 );
@@ -556,6 +817,7 @@ export function GameTable({
                   isRolling={table.activeRoll?.playerId === player.id}
                   isLocalUser={player.id === localClientId}
                   stakesMode={table.stakesMode}
+                  bankPot={table.bankPot}
                 />
               ))}
             </div>
@@ -580,21 +842,24 @@ export function GameTable({
           </aside>
         </section>
 
-        {/* Right Column: Leaderboard + 300x250 Rectangular Ad Slot */}
+        {/* Right Column: Bankroll / Fun Standings + 300x250 Rectangular Ad Slot */}
         <aside className="lg:col-span-4 flex flex-col gap-6">
           <div className="bento-card p-5">
             <div className="flex items-center justify-between gap-2 pb-3 border-b border-gray-100">
               <div className="flex items-center gap-2">
-                {table.stakesMode === 'lives' ? (
-                  <Heart
-                    className="h-4 w-4 text-rose-500 fill-rose-500"
+                {isMoneyMode ? (
+                  <Banknote
+                    className="h-4 w-4 text-emerald-600"
                     aria-hidden="true"
                   />
                 ) : (
-                  <Trophy className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+                  <Dices
+                    className="h-4 w-4 text-emerald-600"
+                    aria-hidden="true"
+                  />
                 )}
                 <h3 className="text-sm font-extrabold text-[#111817]">
-                  {table.stakesMode === 'lives' ? 'Lives Standings' : 'Leaderboard'}
+                  {isMoneyMode ? 'Bankroll Standings' : 'Table Standings'}
                 </h3>
               </div>
               <span className="text-xs text-[#6B7280] tabular-nums">
@@ -603,44 +868,56 @@ export function GameTable({
             </div>
 
             <div className="mt-3 divide-y divide-gray-100">
-              {sortedLeaderboard.map((p, idx) => (
-                <div
-                  key={p.id}
-                  className={`py-2.5 flex items-center justify-between gap-3 ${
-                    p.eliminated ? 'opacity-50' : ''
-                  }`}
-                >
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <span className="font-mono-tabular text-xs font-bold text-[#6B7280] w-5 shrink-0">
-                      #{idx + 1}
-                    </span>
-                    <span className="text-sm font-semibold text-[#111817] truncate">
-                      {p.name}
-                      {p.id === banker?.id && !p.eliminated ? ' 👑' : ''}
-                    </span>
-                  </div>
+              {sortedLeaderboard.map((p, idx) => {
+                const totalWealth = getPlayerTotalWealth(
+                  p,
+                  table.bankerId,
+                  table.bankPot
+                );
+                const isCurrentBanker = p.id === banker?.id && !p.eliminated;
 
-                  {table.stakesMode === 'lives' ? (
-                    p.eliminated ? (
-                      <span className="text-xs font-bold text-gray-500 whitespace-nowrap shrink-0">
-                        💀 Eliminated
+                return (
+                  <div
+                    key={p.id}
+                    className={`py-2.5 flex items-center justify-between gap-3 ${
+                      p.eliminated ? 'opacity-50' : ''
+                    }`}
+                  >
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span className="font-mono-tabular text-xs font-bold text-[#6B7280] w-5 shrink-0">
+                        #{idx + 1}
                       </span>
+                      <div className="min-w-0">
+                        <div className="text-sm font-semibold text-[#111817] truncate">
+                          {p.name}
+                          {isCurrentBanker ? ' 👑' : ''}
+                        </div>
+                        {isMoneyMode && isCurrentBanker && table.bankPot > 0 && (
+                          <div className="text-[10px] text-[#6B7280] font-mono-tabular">
+                            ${p.cash} reserve + ${table.bankPot} pot
+                          </div>
+                        )}
+                      </div>
+                    </div>
+
+                    {isMoneyMode ? (
+                      p.eliminated ? (
+                        <span className="text-xs font-bold text-gray-500 whitespace-nowrap shrink-0">
+                          💸 Out
+                        </span>
+                      ) : (
+                        <span className="font-mono-tabular text-sm font-extrabold text-emerald-700 whitespace-nowrap shrink-0">
+                          💰 ${totalWealth}
+                        </span>
+                      )
                     ) : (
-                      <span className="inline-flex items-center gap-1 font-mono-tabular text-xs font-extrabold text-rose-600 whitespace-nowrap shrink-0">
-                        <Heart
-                          className="h-3.5 w-3.5 fill-rose-500 text-rose-500"
-                          aria-hidden="true"
-                        />
-                        <span>{p.lives}</span>
+                      <span className="text-xs font-bold text-[#6B7280] whitespace-nowrap shrink-0">
+                        {p.outcome ? p.outcome.shortLabel : isCurrentBanker ? 'Banker' : 'Playing'}
                       </span>
-                    )
-                  ) : (
-                    <span className="font-mono-tabular text-sm font-extrabold text-emerald-700 shrink-0">
-                      {p.score}
-                    </span>
-                  )}
-                </div>
-              ))}
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 

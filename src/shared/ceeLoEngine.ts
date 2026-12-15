@@ -2,7 +2,7 @@ export type DiceTriplet = [number, number, number];
 
 export type OutcomeKind = '456' | 'trips' | '123' | 'point' | 'unmatched';
 
-export type StakesMode = 'points' | 'lives';
+export type StakesMode = 'fun' | 'money';
 
 export interface DiceOutcome {
   kind: OutcomeKind;
@@ -25,21 +25,23 @@ export type RoundResultStatus =
   | 'push'
   | 'busted'
   | 'next_banker'
+  | 'skipped'
   | 'eliminated';
 
 export interface PlayerState {
   id: string;
   name: string;
-  score: number;
-  lives: number;
-  eliminated: boolean;
-  lostLifeRollId: string | null;
+  cash: number; // Personal reserve cash outside the Bank Pot (Money mode)
+  eliminated: boolean; // True when total cash === $0 in Money mode (Bystander)
+  cashLossRollId: string | null; // Triggers red shake animation on loss
+  lastCashDelta: number; // Net $ change on most recent roll
+  currentBet: number; // Challenger's active bet for their roll
   online: boolean;
   isHost: boolean;
   dice: DiceTriplet | null;
   outcome: DiceOutcome | null;
   roundResult: RoundResultStatus;
-  roundDelta: number;
+  roundDelta: number; // Net $ change accumulated in current round
   isNextBanker: boolean;
   unmatchedCount: number;
 }
@@ -65,6 +67,7 @@ export interface ActiveRollEvent {
   playerId: string;
   seatIndex: number;
   totalSeats: number;
+  betAmount: number;
   dice: DiceTriplet;
   outcome: DiceOutcome;
   seed: number;
@@ -76,7 +79,9 @@ export interface TableState {
   roomCode: string | null;
   mode: 'local' | 'live';
   stakesMode: StakesMode;
-  startingLives: number;
+  startingCash: number; // $10 to $100 in $5 steps
+  bankPot: number; // Active money locked in The Bank Pot
+  bankPotLocked: boolean; // In Money mode, Banker locks the pot before rolling
   maxPlayers: number | null; // null = unlimited
   roundNumber: number;
   phase: GamePhase;
@@ -89,6 +94,7 @@ export interface TableState {
   activeTurnPlayerId: string | null;
   nextBankerLocked: boolean;
   nextBankerId: string | null;
+  turnExpiresAt: number | null;
   activeRoll: ActiveRollEvent | null;
   lastUnmatchedNotice: {
     rollId: string;
@@ -97,10 +103,17 @@ export interface TableState {
     dice: DiceTriplet;
     resolvedAt: number;
   } | null;
+  lastSkippedNotice: {
+    playerId: string;
+    playerName: string;
+    timestamp: number;
+  } | null;
   lastCelebration: CelebrationCallout | null;
   roundSummaryText: string | null;
   matchWinnerId: string | null;
 }
+
+export const CHALLENGER_TURN_TIMEOUT_MS = 15_000;
 
 export function evaluateDice(dice: DiceTriplet): DiceOutcome {
   const sorted = [...dice].sort((a, b) => a - b) as DiceTriplet;
@@ -198,6 +211,19 @@ export function rollSingleTriplet(): DiceTriplet {
   ];
 }
 
+export function clampStartingCash(raw: number): number {
+  const rounded = Math.round((raw || 50) / 5) * 5;
+  return Math.max(10, Math.min(100, rounded));
+}
+
+export function getPlayerTotalWealth(
+  player: PlayerState,
+  bankerId: string,
+  bankPot: number
+): number {
+  return player.cash + (player.id === bankerId ? bankPot : 0);
+}
+
 export function getSurvivingPlayers(players: PlayerState[]): PlayerState[] {
   return players.filter((p) => !p.eliminated);
 }
@@ -250,20 +276,22 @@ export function createInitialTableState(params: {
   roomCode: string | null;
   mode: 'local' | 'live';
   stakesMode: StakesMode;
-  startingLives: number;
+  startingCash: number;
   maxPlayers: number | null;
   playerNames: string[];
   playerIds?: string[];
 }): TableState {
-  const clampedLives = Math.max(1, Math.min(10, Math.round(params.startingLives || 5)));
+  const clampedCash = clampStartingCash(params.startingCash);
+  const initialCash = params.stakesMode === 'money' ? clampedCash : 0;
 
   const players: PlayerState[] = params.playerNames.map((name, idx) => ({
     id: params.playerIds?.[idx] ?? `p-${idx + 1}`,
     name: name.trim() || `Player ${idx + 1}`,
-    score: 0,
-    lives: clampedLives,
+    cash: initialCash,
     eliminated: false,
-    lostLifeRollId: null,
+    cashLossRollId: null,
+    lastCashDelta: 0,
+    currentBet: 0,
     online: true,
     isHost: idx === 0,
     dice: null,
@@ -281,7 +309,9 @@ export function createInitialTableState(params: {
     roomCode: params.roomCode,
     mode: params.mode,
     stakesMode: params.stakesMode,
-    startingLives: clampedLives,
+    startingCash: clampedCash,
+    bankPot: 0,
+    bankPotLocked: params.stakesMode === 'fun',
     maxPlayers: params.maxPlayers,
     roundNumber: 1,
     phase: 'banker_roll',
@@ -294,14 +324,68 @@ export function createInitialTableState(params: {
     activeTurnPlayerId: bankerId,
     nextBankerLocked: false,
     nextBankerId: null,
+    turnExpiresAt: null,
     activeRoll: null,
     lastUnmatchedNotice: null,
+    lastSkippedNotice: null,
     lastCelebration: null,
     roundSummaryText: null,
     matchWinnerId: null,
   };
 }
 
+/**
+ * Banker sets & locks how much of their available cash goes into The Bank Pot
+ * for the round before rolling. Any reserve remains safely in banker.cash.
+ */
+export function setBankPotAction(
+  state: TableState,
+  desiredPotAmount: number
+): TableState {
+  if (state.stakesMode !== 'money') return state;
+  if (state.phase !== 'banker_roll' || state.bankerHasRolled) return state;
+  if (state.activeRoll) return state;
+
+  const banker = state.players.find((p) => p.id === state.bankerId);
+  if (!banker || banker.eliminated) return state;
+
+  const totalBankerWealth = banker.cash + state.bankPot;
+  if (totalBankerWealth < 1) return state;
+
+  const clampedPot = Math.max(
+    1,
+    Math.min(totalBankerWealth, Math.round(desiredPotAmount))
+  );
+  const nextReserve = totalBankerWealth - clampedPot;
+
+  return {
+    ...state,
+    bankPot: clampedPot,
+    bankPotLocked: true,
+    players: state.players.map((p) =>
+      p.id === state.bankerId ? { ...p, cash: nextReserve } : p
+    ),
+  };
+}
+
+/**
+ * Allows the Banker to unlock & adjust the Bank Pot before throwing their dice.
+ */
+export function unlockBankPotAction(state: TableState): TableState {
+  if (state.stakesMode !== 'money') return state;
+  if (state.phase !== 'banker_roll' || state.bankerHasRolled) return state;
+  if (state.activeRoll) return state;
+
+  return {
+    ...state,
+    bankPotLocked: false,
+  };
+}
+
+/**
+ * Pass the Bank before the Banker rolls. In Money mode, returns any active
+ * Bank Pot back into the outgoing Banker's personal cash reserve.
+ */
 export function passBankAction(state: TableState): TableState {
   if (state.phase !== 'banker_roll' || state.bankerHasRolled) {
     return state;
@@ -310,18 +394,24 @@ export function passBankAction(state: TableState): TableState {
   if (survivors.length < 2) return state;
 
   const nextBankerId = getNextPlayerIdInRotation(state.players, state.bankerId);
+  const returnedPot = state.stakesMode === 'money' ? state.bankPot : 0;
+
   const nextPlayers = state.players.map((p) => ({
     ...p,
+    cash: p.id === state.bankerId ? p.cash + returnedPot : p.cash,
     dice: null,
     outcome: null,
     roundResult: (p.eliminated ? 'eliminated' : 'waiting') as RoundResultStatus,
     roundDelta: 0,
+    currentBet: 0,
     isNextBanker: false,
     unmatchedCount: 0,
   }));
 
   return {
     ...state,
+    bankPot: 0,
+    bankPotLocked: state.stakesMode === 'fun',
     players: nextPlayers,
     bankerId: nextBankerId,
     bankerHasRolled: false,
@@ -331,17 +421,45 @@ export function passBankAction(state: TableState): TableState {
     activeTurnPlayerId: nextBankerId,
     nextBankerLocked: false,
     nextBankerId: null,
+    turnExpiresAt: null,
     activeRoll: null,
     lastUnmatchedNotice: null,
+    lastSkippedNotice: null,
     roundSummaryText: null,
   };
 }
 
-export function prepareRollEvent(state: TableState, playerId: string): ActiveRollEvent | null {
+export function prepareRollEvent(
+  state: TableState,
+  playerId: string,
+  requestedBet?: number
+): ActiveRollEvent | null {
   if (state.activeRoll) return null;
   if (state.phase === 'round_summary' || state.phase === 'match_over') return null;
   if (state.activeTurnPlayerId !== playerId) return null;
   if (getSurvivingPlayers(state.players).length < 2) return null;
+
+  const player = state.players.find((p) => p.id === playerId);
+  if (!player || player.eliminated) return null;
+
+  let betAmount = 0;
+  if (state.stakesMode === 'money') {
+    if (state.phase === 'banker_roll') {
+      if (!state.bankPotLocked || state.bankPot < 1) return null;
+      betAmount = state.bankPot;
+    } else {
+      const maxBet = Math.min(player.cash, state.bankPot);
+      if (maxBet < 1) return null;
+      const fallbackBet = Math.min(maxBet, 10);
+      const raw =
+        typeof requestedBet === 'number' && Number.isFinite(requestedBet)
+          ? Math.round(requestedBet)
+          : player.currentBet > 0
+          ? player.currentBet
+          : fallbackBet;
+      betAmount = Math.max(1, Math.min(maxBet, raw));
+    }
+  }
 
   const seatIndex = Math.max(
     0,
@@ -355,6 +473,7 @@ export function prepareRollEvent(state: TableState, playerId: string): ActiveRol
     playerId,
     seatIndex,
     totalSeats: Math.max(1, state.players.length),
+    betAmount,
     dice,
     outcome,
     seed: Math.floor(Math.random() * 1_000_000_000),
@@ -371,53 +490,76 @@ export function markRollStarted(state: TableState, roll: ActiveRollEvent): Table
         ? true
         : state.bankerHasRolled,
     activeRoll: roll,
+    turnExpiresAt: null,
     lastUnmatchedNotice: null,
+    lastSkippedNotice: null,
     players: state.players.map((p) =>
-      p.id === roll.playerId ? { ...p, roundResult: 'rolling' } : p
+      p.id === roll.playerId
+        ? {
+            ...p,
+            roundResult: 'rolling',
+            currentBet: roll.betAmount,
+          }
+        : p
     ),
   };
 }
 
-function deductOneLife(player: PlayerState, rollId: string): PlayerState {
-  const nextLives = Math.max(0, player.lives - 1);
-  const isNowEliminated = nextLives === 0;
-  return {
-    ...player,
-    lives: nextLives,
-    eliminated: isNowEliminated,
-    lostLifeRollId: rollId,
-    roundResult: isNowEliminated ? 'eliminated' : 'lost',
-  };
+function splitPotEvenly(
+  potAmount: number,
+  challengersInOrder: PlayerState[]
+): Map<string, number> {
+  const shares = new Map<string, number>();
+  const count = challengersInOrder.length;
+  if (count === 0 || potAmount <= 0) return shares;
+
+  const base = Math.floor(potAmount / count);
+  const remainder = potAmount % count;
+  challengersInOrder.forEach((c, idx) => {
+    shares.set(c.id, base + (idx < remainder ? 1 : 0));
+  });
+  return shares;
 }
 
-function checkForMatchChampion(
+function checkForMoneyChampion(
   state: TableState,
   updatedPlayers: PlayerState[],
+  nextBankPot: number,
   lastCelebration: CelebrationCallout | null,
   fallbackSummary: string
 ): TableState | null {
-  if (state.stakesMode !== 'lives') return null;
+  if (state.stakesMode !== 'money') return null;
+
   const survivors = getSurvivingPlayers(updatedPlayers);
   if (survivors.length === 1) {
     const champ = survivors[0];
+    // Fold any remaining Bank Pot into the champion's cash display
+    const settledPlayers = updatedPlayers.map((p) =>
+      p.id === champ.id && champ.id === state.bankerId
+        ? { ...p, cash: p.cash + nextBankPot }
+        : p
+    );
+    const finalChamp = settledPlayers.find((p) => p.id === champ.id) ?? champ;
+
     return {
       ...state,
-      players: updatedPlayers,
+      players: settledPlayers,
+      bankPot: 0,
       phase: 'match_over',
       activeTurnPlayerId: null,
       activeRoll: null,
       lastUnmatchedNotice: null,
       lastCelebration,
-      matchWinnerId: champ.id,
-      roundSummaryText: `🏆 ${champ.name} is the last player standing with ${champ.lives} ${
-        champ.lives === 1 ? 'life' : 'lives'
-      } remaining!`,
+      matchWinnerId: finalChamp.id,
+      roundSummaryText: `🏆 ${finalChamp.name} swept the entire table and wins with 💰 $${finalChamp.cash}!`,
     };
   }
+
   if (survivors.length === 0) {
     return {
       ...state,
       players: updatedPlayers,
+      bankPot: nextBankPot,
       phase: 'match_over',
       activeTurnPlayerId: null,
       activeRoll: null,
@@ -427,14 +569,25 @@ function checkForMatchChampion(
       roundSummaryText: fallbackSummary,
     };
   }
+
   return null;
+}
+
+function getOrderedSurvivingChallengers(
+  players: PlayerState[],
+  bankerId: string
+): PlayerState[] {
+  const queue = buildChallengerQueue(players, bankerId);
+  return queue
+    .map((id) => players.find((p) => p.id === id))
+    .filter((p): p is PlayerState => Boolean(p && !p.eliminated));
 }
 
 export function resolveActiveRoll(state: TableState): TableState {
   const roll = state.activeRoll;
   if (!roll) return state;
 
-  const { rollId, playerId, dice, outcome } = roll;
+  const { rollId, playerId, dice, outcome, betAmount } = roll;
   const activePlayer = state.players.find((p) => p.id === playerId);
   if (!activePlayer) return { ...state, activeRoll: null };
 
@@ -456,6 +609,10 @@ export function resolveActiveRoll(state: TableState): TableState {
       ...state,
       players: updatedPlayers,
       activeRoll: null,
+      turnExpiresAt:
+        state.phase === 'challengers_roll'
+          ? Date.now() + CHALLENGER_TURN_TIMEOUT_MS
+          : null,
       lastUnmatchedNotice: {
         rollId,
         playerId,
@@ -466,7 +623,7 @@ export function resolveActiveRoll(state: TableState): TableState {
     };
   }
 
-  const isLivesMode = state.stakesMode === 'lives';
+  const isMoneyMode = state.stakesMode === 'money';
 
   let nextCelebration: CelebrationCallout | null = state.lastCelebration;
   if (outcome.isCelebration && (outcome.kind === '456' || outcome.kind === 'trips')) {
@@ -487,47 +644,95 @@ export function resolveActiveRoll(state: TableState): TableState {
 
   // STEP 1: BANKER ROLLS FIRST
   if (state.phase === 'banker_roll' && playerId === state.bankerId) {
-    const survivingChallengers = state.players.filter(
-      (p) => p.id !== state.bankerId && !p.eliminated
+    const orderedChallengers = getOrderedSurvivingChallengers(
+      state.players,
+      state.bankerId
     );
-    const challengerCount = survivingChallengers.length;
 
     // 4-5-6 is the ONLY automatic round-ending sweep for the Banker
     if (outcome.kind === '456') {
+      if (!isMoneyMode) {
+        const updatedPlayers = state.players.map((p) => {
+          if (p.id === state.bankerId) {
+            return {
+              ...p,
+              dice,
+              outcome,
+              roundResult: 'won' as RoundResultStatus,
+              roundDelta: 0,
+            };
+          }
+          if (p.eliminated) {
+            return { ...p, roundResult: 'eliminated' as RoundResultStatus };
+          }
+          return {
+            ...p,
+            roundResult: 'lost' as RoundResultStatus,
+            roundDelta: 0,
+          };
+        });
+
+        return {
+          ...state,
+          players: updatedPlayers,
+          phase: 'round_summary',
+          activeTurnPlayerId: null,
+          activeRoll: null,
+          lastUnmatchedNotice: null,
+          lastCelebration: nextCelebration,
+          nextBankerLocked: true,
+          nextBankerId: state.bankerId,
+          roundSummaryText: `🔥 ${activePlayer.name} rolled 4-5-6 and swept the table! Bank stays with ${activePlayer.name}.`,
+        };
+      }
+
+      // Money Mode 4-5-6 Sweep: Challengers pay Banker up to their share of Bank Pot
+      const shares = splitPotEvenly(state.bankPot, orderedChallengers);
+      let totalCollected = 0;
+
+      const paidById = new Map<string, number>();
+      for (const ch of orderedChallengers) {
+        const share = shares.get(ch.id) ?? 0;
+        const paid = Math.min(ch.cash, share);
+        paidById.set(ch.id, paid);
+        totalCollected += paid;
+      }
+
       const updatedPlayers = state.players.map((p) => {
         if (p.id === state.bankerId) {
           return {
             ...p,
             dice,
             outcome,
-            score: p.score + challengerCount,
-            roundDelta: challengerCount,
+            cash: p.cash + totalCollected,
+            lastCashDelta: totalCollected,
+            roundDelta: totalCollected,
             roundResult: 'won' as RoundResultStatus,
           };
         }
         if (p.eliminated) {
           return { ...p, roundResult: 'eliminated' as RoundResultStatus };
         }
-        if (isLivesMode) {
-          return {
-            ...deductOneLife(p, rollId),
-            roundDelta: 0,
-          };
-        }
+        const paid = paidById.get(p.id) ?? 0;
+        const nextCash = Math.max(0, p.cash - paid);
+        const nowEliminated = nextCash === 0;
         return {
           ...p,
-          roundResult: 'lost' as RoundResultStatus,
-          roundDelta: 0,
+          cash: nextCash,
+          eliminated: nowEliminated,
+          cashLossRollId: paid > 0 ? rollId : p.cashLossRollId,
+          lastCashDelta: -paid,
+          roundDelta: -paid,
+          roundResult: (nowEliminated ? 'eliminated' : 'lost') as RoundResultStatus,
         };
       });
 
-      const summary = isLivesMode
-        ? `${activePlayer.name} rolled 4-5-6 and swept the table — every challenger loses 1 ❤️!`
-        : `${activePlayer.name} rolled 4-5-6 and swept the table (+${challengerCount} pts). Bank stays!`;
+      const summary = `${activePlayer.name} rolled 4-5-6 and swept the table (+$${totalCollected})! Bank stays.`;
 
-      const matchOver = checkForMatchChampion(
+      const matchOver = checkForMoneyChampion(
         state,
         updatedPlayers,
+        state.bankPot,
         nextCelebration,
         summary
       );
@@ -547,40 +752,83 @@ export function resolveActiveRoll(state: TableState): TableState {
       };
     }
 
-    // Banker hits 1-2-3 or Point 1 (Pair + 1) => instant bust & loses to all surviving Challengers
+    // Banker hits 1-2-3 or Point 1 (Pair + 1) => instant bust
     if (
       outcome.kind === '123' ||
       (outcome.kind === 'point' && outcome.point === 1)
     ) {
-      let updatedPlayers = state.players.map((p) => {
-        if (p.id === state.bankerId) {
-          if (isLivesMode) {
-            const afterLoss = deductOneLife(p, rollId);
+      if (!isMoneyMode) {
+        let updatedPlayers = state.players.map((p) => {
+          if (p.id === state.bankerId) {
             return {
-              ...afterLoss,
+              ...p,
               dice,
               outcome,
-              roundResult: (afterLoss.eliminated
-                ? 'eliminated'
-                : 'busted') as RoundResultStatus,
+              roundResult: 'busted' as RoundResultStatus,
               roundDelta: 0,
             };
           }
           return {
             ...p,
+            roundResult: 'won' as RoundResultStatus,
+            roundDelta: 0,
+          };
+        });
+
+        const nextBankerId = getNextPlayerIdInRotation(updatedPlayers, state.bankerId);
+        updatedPlayers = updatedPlayers.map((p) =>
+          p.id === nextBankerId
+            ? {
+                ...p,
+                roundResult: 'next_banker' as RoundResultStatus,
+                isNextBanker: true,
+              }
+            : p
+        );
+        const nextBankerName =
+          updatedPlayers.find((p) => p.id === nextBankerId)?.name ?? 'Next player';
+
+        return {
+          ...state,
+          players: updatedPlayers,
+          phase: 'round_summary',
+          activeTurnPlayerId: null,
+          activeRoll: null,
+          lastUnmatchedNotice: null,
+          lastCelebration: nextCelebration,
+          nextBankerLocked: true,
+          nextBankerId,
+          roundSummaryText: `${activePlayer.name} busted with ${outcome.label}! ${nextBankerName} takes the Bank next.`,
+        };
+      }
+
+      // Money Mode Instant Bust: Entire Bank Pot is wiped out & paid out evenly to Challengers
+      const wipedPot = state.bankPot;
+      const payouts = splitPotEvenly(wipedPot, orderedChallengers);
+
+      let updatedPlayers = state.players.map((p) => {
+        if (p.id === state.bankerId) {
+          const bankerOut = p.cash === 0;
+          return {
+            ...p,
             dice,
             outcome,
-            roundResult: 'busted' as RoundResultStatus,
-            roundDelta: 0,
+            eliminated: bankerOut,
+            cashLossRollId: wipedPot > 0 ? rollId : p.cashLossRollId,
+            lastCashDelta: -wipedPot,
+            roundDelta: -wipedPot,
+            roundResult: (bankerOut ? 'eliminated' : 'busted') as RoundResultStatus,
           };
         }
         if (p.eliminated) {
           return { ...p, roundResult: 'eliminated' as RoundResultStatus };
         }
+        const won = payouts.get(p.id) ?? 0;
         return {
           ...p,
-          score: p.score + 1,
-          roundDelta: 1,
+          cash: p.cash + won,
+          lastCashDelta: won,
+          roundDelta: won,
           roundResult: 'won' as RoundResultStatus,
         };
       });
@@ -596,20 +844,18 @@ export function resolveActiveRoll(state: TableState): TableState {
           : p
       );
 
+      const bankerAfter = updatedPlayers.find((p) => p.id === state.bankerId);
       const nextBankerName =
         updatedPlayers.find((p) => p.id === nextBankerId)?.name ?? 'Next player';
-      const bankerEliminated =
-        updatedPlayers.find((p) => p.id === state.bankerId)?.eliminated ?? false;
 
-      const summary = isLivesMode
-        ? bankerEliminated
-          ? `${activePlayer.name} busted with ${outcome.label} and was eliminated! ${nextBankerName} takes the Bank.`
-          : `${activePlayer.name} busted with ${outcome.label} (-1 ❤️)! ${nextBankerName} takes the Bank next.`
-        : `${activePlayer.name} busted with ${outcome.label}! Every challenger scores +1 pt. ${nextBankerName} takes the Bank next.`;
+      const summary = bankerAfter?.eliminated
+        ? `${activePlayer.name} busted (${outcome.label}) and lost their final $${wipedPot} — Out as Bystander! ${nextBankerName} takes the Bank.`
+        : `${activePlayer.name} busted (${outcome.label}) and lost the $${wipedPot} Bank Pot! ${activePlayer.name} stays in with $${bankerAfter?.cash ?? 0} reserve · ${nextBankerName} takes the Bank.`;
 
-      const matchOver = checkForMatchChampion(
+      const matchOver = checkForMoneyChampion(
         state,
         updatedPlayers,
+        0,
         nextCelebration,
         summary
       );
@@ -617,6 +863,7 @@ export function resolveActiveRoll(state: TableState): TableState {
 
       return {
         ...state,
+        bankPot: 0,
         players: updatedPlayers,
         phase: 'round_summary',
         activeTurnPlayerId: null,
@@ -651,6 +898,7 @@ export function resolveActiveRoll(state: TableState): TableState {
         bankerTrips: outcome.tripValue,
         turnQueue: queue,
         activeTurnPlayerId: queue[0] ?? null,
+        turnExpiresAt: queue[0] ? Date.now() + CHALLENGER_TURN_TIMEOUT_MS : null,
         activeRoll: null,
         lastUnmatchedNotice: null,
         lastCelebration: nextCelebration,
@@ -679,6 +927,7 @@ export function resolveActiveRoll(state: TableState): TableState {
       bankerTrips: null,
       turnQueue: queue,
       activeTurnPlayerId: queue[0] ?? null,
+      turnExpiresAt: queue[0] ? Date.now() + CHALLENGER_TURN_TIMEOUT_MS : null,
       activeRoll: null,
       lastUnmatchedNotice: null,
       lastCelebration: nextCelebration,
@@ -694,7 +943,6 @@ export function resolveActiveRoll(state: TableState): TableState {
   let nextBankerId = state.nextBankerId;
 
   if (state.bankerTrips !== null) {
-    // Banker holds Trips (e.g. 3-3-3)
     const bankerTrips = state.bankerTrips;
     if (outcome.kind === '456') {
       challengerWon = true;
@@ -712,18 +960,14 @@ export function resolveActiveRoll(state: TableState): TableState {
           claimedBank = true;
         }
       } else if (outcome.tripValue === bankerTrips) {
-        // Exact matching Trips => Push (Tie), no points/lives change & no Bank takeover
         isPush = true;
       } else {
-        // Lower Trips loses to Banker's Trips
         challengerWon = false;
       }
     } else {
-      // Any Regular Point (6..2), Point 1, or 1-2-3 loses to Banker's Trips
       challengerWon = false;
     }
   } else {
-    // Banker holds Regular Point (2..6)
     const bankerPoint = state.bankerPoint ?? 2;
     if (outcome.kind === '456' || outcome.kind === 'trips') {
       challengerWon = true;
@@ -748,25 +992,110 @@ export function resolveActiveRoll(state: TableState): TableState {
     }
   }
 
-  let updatedPlayers = state.players.map((p) => {
-    if (p.id === playerId) {
-      if (!challengerWon && !isPush && isLivesMode) {
-        const afterLoss = deductOneLife(p, rollId);
+  // FUN MODE RESOLUTION (No money, no points, no elimination)
+  if (!isMoneyMode) {
+    const updatedPlayers = state.players.map((p) => {
+      if (p.id === playerId) {
         return {
-          ...afterLoss,
+          ...p,
           dice,
           outcome,
-          roundDelta: 0,
+          isNextBanker: claimedBank ? true : p.isNextBanker,
+          roundResult: (claimedBank
+            ? 'next_banker'
+            : challengerWon
+            ? 'won'
+            : isPush
+            ? 'push'
+            : 'lost') as RoundResultStatus,
         };
       }
+      return p;
+    });
+
+    const currentIdxInQueue = state.turnQueue.indexOf(playerId);
+    let nextChallengerId: string | null = null;
+    if (currentIdxInQueue !== -1) {
+      for (let i = currentIdxInQueue + 1; i < state.turnQueue.length; i++) {
+        const candidateId = state.turnQueue[i];
+        const candidate = updatedPlayers.find((p) => p.id === candidateId);
+        if (candidate && !candidate.eliminated) {
+          nextChallengerId = candidateId;
+          break;
+        }
+      }
+    }
+
+    if (nextChallengerId) {
+      return {
+        ...state,
+        players: updatedPlayers,
+        nextBankerLocked,
+        nextBankerId,
+        activeTurnPlayerId: nextChallengerId,
+        turnExpiresAt: Date.now() + CHALLENGER_TURN_TIMEOUT_MS,
+        activeRoll: null,
+        lastUnmatchedNotice: null,
+        lastCelebration: nextCelebration,
+      };
+    }
+
+    const finalNextBankerId = nextBankerId ?? state.bankerId;
+    const finalBankerName =
+      updatedPlayers.find((p) => p.id === finalNextBankerId)?.name ?? 'Banker';
+    const summaryText =
+      finalNextBankerId === state.bankerId
+        ? `Round ${state.roundNumber} complete! Nobody claimed the crown — ${finalBankerName} keeps the Bank.`
+        : `Round ${state.roundNumber} complete! ${finalBankerName} claimed the Banker crown for next round!`;
+
+    return {
+      ...state,
+      players: updatedPlayers,
+      phase: 'round_summary',
+      nextBankerLocked,
+      nextBankerId: finalNextBankerId,
+      activeTurnPlayerId: null,
+      turnExpiresAt: null,
+      activeRoll: null,
+      lastUnmatchedNotice: null,
+      lastCelebration: nextCelebration,
+      roundSummaryText: summaryText,
+    };
+  }
+
+  // MONEY MODE RESOLUTION AGAINST LIVE BANK POT
+  let nextBankPot = state.bankPot;
+  let cashChangeForChallenger = 0;
+
+  if (challengerWon) {
+    const payout = Math.min(Math.max(1, betAmount), nextBankPot);
+    nextBankPot -= payout;
+    cashChangeForChallenger = payout;
+  } else if (!isPush) {
+    const loss = Math.min(Math.max(1, betAmount), activePlayer.cash);
+    nextBankPot += loss;
+    cashChangeForChallenger = -loss;
+  }
+
+  let updatedPlayers = state.players.map((p) => {
+    if (p.id === playerId) {
+      const nextCash = Math.max(0, p.cash + cashChangeForChallenger);
+      const nowEliminated = nextCash === 0;
+      const validClaimed = claimedBank && !nowEliminated;
       return {
         ...p,
+        cash: nextCash,
+        eliminated: nowEliminated,
+        cashLossRollId:
+          cashChangeForChallenger < 0 ? rollId : p.cashLossRollId,
+        lastCashDelta: cashChangeForChallenger,
+        roundDelta: p.roundDelta + cashChangeForChallenger,
         dice,
         outcome,
-        score: challengerWon ? p.score + 1 : p.score,
-        roundDelta: challengerWon ? 1 : 0,
-        isNextBanker: claimedBank ? true : p.isNextBanker,
-        roundResult: (claimedBank
+        isNextBanker: validClaimed ? true : p.isNextBanker,
+        roundResult: (nowEliminated
+          ? 'eliminated'
+          : validClaimed
           ? 'next_banker'
           : challengerWon
           ? 'won'
@@ -777,37 +1106,42 @@ export function resolveActiveRoll(state: TableState): TableState {
     }
 
     if (p.id === state.bankerId) {
-      if (challengerWon && isLivesMode) {
-        const afterBankerLoss = deductOneLife(p, rollId);
-        return {
-          ...afterBankerLoss,
-          roundResult: (afterBankerLoss.eliminated
-            ? 'eliminated'
-            : p.roundResult) as RoundResultStatus,
-        };
-      }
-      if (!challengerWon && !isPush) {
-        return {
-          ...p,
-          score: p.score + 1,
-          roundDelta: p.roundDelta + 1,
-        };
-      }
+      return {
+        ...p,
+        lastCashDelta: -cashChangeForChallenger,
+        roundDelta: p.roundDelta - cashChangeForChallenger,
+      };
     }
 
     return p;
   });
 
-  const matchOver = checkForMatchChampion(
+  // If the Bank Pot was drained to $0, check if Banker also has $0 reserve (eliminated)
+  if (nextBankPot === 0) {
+    updatedPlayers = updatedPlayers.map((p) => {
+      if (p.id === state.bankerId && p.cash === 0) {
+        return {
+          ...p,
+          eliminated: true,
+          cashLossRollId: rollId,
+          roundResult: 'eliminated' as RoundResultStatus,
+        };
+      }
+      return p;
+    });
+  }
+
+  const matchOver = checkForMoneyChampion(
     state,
     updatedPlayers,
+    nextBankPot,
     nextCelebration,
     'Match complete!'
   );
   if (matchOver) return matchOver;
 
-  const bankerAfter = updatedPlayers.find((p) => p.id === state.bankerId);
-  if (isLivesMode && bankerAfter?.eliminated) {
+  // If Challengers drained The Bank Pot down to $0, the round ends immediately and the Bank passes!
+  if (nextBankPot === 0) {
     const lockedStillAlive =
       nextBankerId &&
       updatedPlayers.some((p) => p.id === nextBankerId && !p.eliminated);
@@ -817,15 +1151,28 @@ export function resolveActiveRoll(state: TableState): TableState {
 
     updatedPlayers = updatedPlayers.map((p) =>
       p.id === resolvedNextBankerId
-        ? { ...p, isNextBanker: true, roundResult: 'next_banker' as RoundResultStatus }
+        ? {
+            ...p,
+            isNextBanker: true,
+            roundResult: 'next_banker' as RoundResultStatus,
+          }
         : p
     );
 
+    const bankerAfter = updatedPlayers.find((p) => p.id === state.bankerId);
     const nextBankerName =
-      updatedPlayers.find((p) => p.id === resolvedNextBankerId)?.name ?? 'Next player';
+      updatedPlayers.find((p) => p.id === resolvedNextBankerId)?.name ??
+      'Next player';
+
+    const summary = bankerAfter?.eliminated
+      ? `💥 Bank Pot drained to $0 and ${bankerAfter.name} is out ($0 left)! ${nextBankerName} takes the Bank.`
+      : `💥 Challengers drained the Bank Pot to $0! ${
+          bankerAfter?.name ?? 'Banker'
+        } stays in with $${bankerAfter?.cash ?? 0} reserve · ${nextBankerName} takes the Bank.`;
 
     return {
       ...state,
+      bankPot: 0,
       players: updatedPlayers,
       phase: 'round_summary',
       nextBankerLocked: true,
@@ -834,17 +1181,126 @@ export function resolveActiveRoll(state: TableState): TableState {
       activeRoll: null,
       lastUnmatchedNotice: null,
       lastCelebration: nextCelebration,
-      roundSummaryText: `${bankerAfter.name} lost their final life and was eliminated! ${nextBankerName} inherits the Banker crown.`,
+      roundSummaryText: summary,
     };
   }
 
+  // Advance to next surviving Challenger in turn order
   const currentIdxInQueue = state.turnQueue.indexOf(playerId);
   let nextChallengerId: string | null = null;
   if (currentIdxInQueue !== -1) {
     for (let i = currentIdxInQueue + 1; i < state.turnQueue.length; i++) {
       const candidateId = state.turnQueue[i];
       const candidate = updatedPlayers.find((p) => p.id === candidateId);
-      if (candidate && !candidate.eliminated) {
+      if (candidate && !candidate.eliminated && candidate.cash > 0) {
+        nextChallengerId = candidateId;
+        break;
+      }
+    }
+  }
+
+  if (nextChallengerId) {
+    return {
+      ...state,
+      bankPot: nextBankPot,
+      players: updatedPlayers,
+      nextBankerLocked,
+      nextBankerId,
+      activeTurnPlayerId: nextChallengerId,
+      turnExpiresAt: Date.now() + CHALLENGER_TURN_TIMEOUT_MS,
+      activeRoll: null,
+      lastUnmatchedNotice: null,
+      lastCelebration: nextCelebration,
+    };
+  }
+
+  // Round Complete with Bank Pot > $0
+  const bankerAfter = updatedPlayers.find((p) => p.id === state.bankerId);
+  const lockedPlayer = nextBankerId
+    ? updatedPlayers.find((p) => p.id === nextBankerId && !p.eliminated)
+    : undefined;
+  const currentBankerAlive =
+    bankerAfter && !bankerAfter.eliminated && (bankerAfter.cash > 0 || nextBankPot > 0);
+
+  const finalNextBankerId = lockedPlayer
+    ? lockedPlayer.id
+    : currentBankerAlive
+    ? state.bankerId
+    : getNextPlayerIdInRotation(updatedPlayers, state.bankerId);
+
+  // If the crown is changing hands, return leftover Bank Pot to the outgoing Banker's reserve immediately
+  let finalPot = nextBankPot;
+  if (finalNextBankerId !== state.bankerId && nextBankPot > 0) {
+    updatedPlayers = updatedPlayers.map((p) =>
+      p.id === state.bankerId ? { ...p, cash: p.cash + nextBankPot } : p
+    );
+    finalPot = 0;
+  }
+
+  const finalBankerName =
+    updatedPlayers.find((p) => p.id === finalNextBankerId)?.name ?? 'Banker';
+  const summaryText =
+    finalNextBankerId === state.bankerId
+      ? `Round ${state.roundNumber} complete! ${finalBankerName} keeps the Bank ($${finalPot} pot remaining).`
+      : `Round ${state.roundNumber} complete! ${finalBankerName} takes the Banker crown for next round.`;
+
+  return {
+    ...state,
+    bankPot: finalPot,
+    players: updatedPlayers,
+    phase: 'round_summary',
+    nextBankerLocked,
+    nextBankerId: finalNextBankerId,
+    activeTurnPlayerId: null,
+    turnExpiresAt: null,
+    activeRoll: null,
+    lastUnmatchedNotice: null,
+    lastCelebration: nextCelebration,
+    roundSummaryText: summaryText,
+  };
+}
+
+/**
+ * Pace-of-Play 15-second Shot Clock:
+ * If a Challenger fails to roll within 15 seconds, the Banker passes them and
+ * advances to the next eligible Challenger (or ends the round if they were last).
+ */
+export function skipChallengerTurnAction(state: TableState): TableState {
+  if (state.phase !== 'challengers_roll') return state;
+  if (state.activeRoll) return state;
+  const skippedId = state.activeTurnPlayerId;
+  if (!skippedId) return state;
+
+  const skippedPlayer = state.players.find((p) => p.id === skippedId);
+  if (!skippedPlayer) return state;
+
+  let updatedPlayers = state.players.map((p) =>
+    p.id === skippedId
+      ? {
+          ...p,
+          roundResult: 'skipped' as RoundResultStatus,
+          lastCashDelta: 0,
+        }
+      : p
+  );
+
+  const skippedNotice = {
+    playerId: skippedId,
+    playerName: skippedPlayer.name,
+    timestamp: Date.now(),
+  };
+
+  const currentIdxInQueue = state.turnQueue.indexOf(skippedId);
+  let nextChallengerId: string | null = null;
+  if (currentIdxInQueue !== -1) {
+    for (let i = currentIdxInQueue + 1; i < state.turnQueue.length; i++) {
+      const candidateId = state.turnQueue[i];
+      const candidate = updatedPlayers.find((p) => p.id === candidateId);
+      if (
+        candidate &&
+        !candidate.eliminated &&
+        (state.stakesMode !== 'money' || candidate.cash > 0)
+      ) {
         nextChallengerId = candidateId;
         break;
       }
@@ -855,19 +1311,24 @@ export function resolveActiveRoll(state: TableState): TableState {
     return {
       ...state,
       players: updatedPlayers,
-      nextBankerLocked,
-      nextBankerId,
       activeTurnPlayerId: nextChallengerId,
-      activeRoll: null,
+      turnExpiresAt: Date.now() + CHALLENGER_TURN_TIMEOUT_MS,
       lastUnmatchedNotice: null,
-      lastCelebration: nextCelebration,
+      lastSkippedNotice: skippedNotice,
     };
   }
 
-  const lockedPlayer = nextBankerId
-    ? updatedPlayers.find((p) => p.id === nextBankerId && !p.eliminated)
+  // Last Challenger was passed — complete the round cleanly
+  const bankerAfter = updatedPlayers.find((p) => p.id === state.bankerId);
+  const lockedPlayer = state.nextBankerId
+    ? updatedPlayers.find((p) => p.id === state.nextBankerId && !p.eliminated)
     : undefined;
-  const currentBankerAlive = bankerAfter && !bankerAfter.eliminated;
+  const currentBankerAlive =
+    bankerAfter &&
+    !bankerAfter.eliminated &&
+    (state.stakesMode !== 'money' ||
+      bankerAfter.cash > 0 ||
+      state.bankPot > 0);
 
   const finalNextBankerId = lockedPlayer
     ? lockedPlayer.id
@@ -875,23 +1336,37 @@ export function resolveActiveRoll(state: TableState): TableState {
     ? state.bankerId
     : getNextPlayerIdInRotation(updatedPlayers, state.bankerId);
 
+  let finalPot = state.bankPot;
+  if (
+    state.stakesMode === 'money' &&
+    finalNextBankerId !== state.bankerId &&
+    state.bankPot > 0
+  ) {
+    updatedPlayers = updatedPlayers.map((p) =>
+      p.id === state.bankerId ? { ...p, cash: p.cash + state.bankPot } : p
+    );
+    finalPot = 0;
+  }
+
   const finalBankerName =
     updatedPlayers.find((p) => p.id === finalNextBankerId)?.name ?? 'Banker';
   const summaryText =
     finalNextBankerId === state.bankerId
-      ? `Round ${state.roundNumber} complete! Nobody claimed the crown — ${finalBankerName} keeps the Bank.`
-      : `Round ${state.roundNumber} complete! ${finalBankerName} takes the Banker crown for next round.`;
+      ? `⏱️ ${skippedPlayer.name} was passed after 15s. Round ${state.roundNumber} complete — ${finalBankerName} keeps the Bank!`
+      : `⏱️ ${skippedPlayer.name} was passed after 15s. Round ${state.roundNumber} complete — ${finalBankerName} takes the Banker crown!`;
 
   return {
     ...state,
+    bankPot: finalPot,
     players: updatedPlayers,
     phase: 'round_summary',
-    nextBankerLocked,
+    nextBankerLocked: state.nextBankerLocked,
     nextBankerId: finalNextBankerId,
     activeTurnPlayerId: null,
+    turnExpiresAt: null,
     activeRoll: null,
     lastUnmatchedNotice: null,
-    lastCelebration: nextCelebration,
+    lastSkippedNotice: skippedNotice,
     roundSummaryText: summaryText,
   };
 }
@@ -906,12 +1381,25 @@ export function startNextRoundState(state: TableState): TableState {
       ? candidate.id
       : getNextPlayerIdInRotation(state.players, state.bankerId);
 
-  const resetPlayers = state.players.map((p) => ({
+  let nextBankPot = state.stakesMode === 'money' ? state.bankPot : 0;
+  let adjustedPlayers = state.players;
+
+  // Ensure leftover pot is returned to outgoing Banker if crown rotated
+  if (state.stakesMode === 'money' && validBanker !== state.bankerId && nextBankPot > 0) {
+    adjustedPlayers = adjustedPlayers.map((p) =>
+      p.id === state.bankerId ? { ...p, cash: p.cash + nextBankPot } : p
+    );
+    nextBankPot = 0;
+  }
+
+  const resetPlayers = adjustedPlayers.map((p) => ({
     ...p,
     dice: null,
     outcome: null,
     roundResult: (p.eliminated ? 'eliminated' : 'waiting') as RoundResultStatus,
     roundDelta: 0,
+    lastCashDelta: 0,
+    currentBet: 0,
     isNextBanker: false,
     unmatchedCount: 0,
   }));
@@ -920,6 +1408,8 @@ export function startNextRoundState(state: TableState): TableState {
     ...state,
     roundNumber: state.roundNumber + 1,
     phase: 'banker_roll',
+    bankPot: nextBankPot,
+    bankPotLocked: state.stakesMode === 'fun',
     players: resetPlayers,
     bankerId: validBanker,
     bankerHasRolled: false,
@@ -929,19 +1419,23 @@ export function startNextRoundState(state: TableState): TableState {
     activeTurnPlayerId: validBanker,
     nextBankerLocked: false,
     nextBankerId: null,
+    turnExpiresAt: null,
     activeRoll: null,
     lastUnmatchedNotice: null,
+    lastSkippedNotice: null,
     roundSummaryText: null,
   };
 }
 
 export function resetMatchForRematch(state: TableState): TableState {
+  const restoredCash = state.stakesMode === 'money' ? state.startingCash : 0;
   const restoredPlayers = state.players.map((p, idx) => ({
     ...p,
-    score: 0,
-    lives: state.startingLives,
+    cash: restoredCash,
     eliminated: false,
-    lostLifeRollId: null,
+    cashLossRollId: null,
+    lastCashDelta: 0,
+    currentBet: 0,
     dice: null,
     outcome: null,
     roundResult: 'waiting' as RoundResultStatus,
@@ -957,6 +1451,8 @@ export function resetMatchForRematch(state: TableState): TableState {
     ...state,
     roundNumber: 1,
     phase: 'banker_roll',
+    bankPot: 0,
+    bankPotLocked: state.stakesMode === 'fun',
     players: restoredPlayers,
     bankerId: firstBankerId,
     bankerHasRolled: false,
@@ -966,8 +1462,10 @@ export function resetMatchForRematch(state: TableState): TableState {
     activeTurnPlayerId: firstBankerId,
     nextBankerLocked: false,
     nextBankerId: null,
+    turnExpiresAt: null,
     activeRoll: null,
     lastUnmatchedNotice: null,
+    lastSkippedNotice: null,
     lastCelebration: null,
     roundSummaryText: null,
     matchWinnerId: null,

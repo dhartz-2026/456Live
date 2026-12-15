@@ -7,7 +7,7 @@ interface JoinRoomCardProps {
   playerCount: number;
   maxPlayers: number | null;
   stakesMode: StakesMode;
-  startingLives: number;
+  startingCash: number;
   roomError: string | null;
   isJoining: boolean;
   onJoin: (nickname: string) => void;
@@ -19,7 +19,7 @@ export function JoinRoomCard({
   playerCount,
   maxPlayers,
   stakesMode,
-  startingLives,
+  startingCash,
   roomError,
   isJoining,
   onJoin,
@@ -48,7 +48,7 @@ export function JoinRoomCard({
           <span>
             Live Table · {playerCount}
             {maxPlayers ? `/${maxPlayers}` : ''} seated ·{' '}
-            {stakesMode === 'lives' ? `❤️ ${startingLives} Lives` : '🏆 Points'}
+            {stakesMode === 'money' ? `💰 $${startingCash} Buy-In` : '🎲 Play for Fun'}
           </span>
         </span>
         <button

@@ -1,4 +1,4 @@
-import { RefreshCw } from 'lucide-react';
+import { Lock, RefreshCw } from 'lucide-react';
 
 export interface FloatingEmojiItem {
   id: string;
@@ -12,11 +12,17 @@ interface ActionDockProps {
   canRoll: boolean;
   isReroll: boolean;
   rerollCooldownActive: boolean;
+  needsBankPotLock: boolean;
+  draftBankPot: number;
+  canLockBankPot: boolean;
+  activeBetLabel: string | null;
   canPassBank: boolean;
   canNextRound: boolean;
   isRolling: boolean;
   activeTurnName: string | null;
+  turnSecondsLeft: number | null;
   onRoll: () => void;
+  onLockBankPot: () => void;
   onPassBank: () => void;
   onNextRound: () => void;
   onSendReaction: (emoji: string) => void;
@@ -29,11 +35,17 @@ export function ActionDock({
   canRoll,
   isReroll,
   rerollCooldownActive,
+  needsBankPotLock,
+  draftBankPot,
+  canLockBankPot,
+  activeBetLabel,
   canPassBank,
   canNextRound,
   isRolling,
   activeTurnName,
+  turnSecondsLeft,
   onRoll,
+  onLockBankPot,
   onPassBank,
   onNextRound,
   onSendReaction,
@@ -52,6 +64,22 @@ export function ActionDock({
             <RefreshCw className="h-4 w-4" aria-hidden="true" />
             <span>Next Round</span>
           </button>
+        ) : needsBankPotLock ? (
+          <button
+            type="button"
+            onClick={onLockBankPot}
+            disabled={!canLockBankPot}
+            className="inline-flex items-center gap-2 rounded-full bg-[#059669] px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:bg-[#047857] active:scale-95 disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed transition-all whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Lock className="h-3.5 w-3.5" aria-hidden="true" />
+            <span>
+              {canLockBankPot
+                ? `Lock $${draftBankPot} Pot`
+                : activeTurnName
+                ? `${activeTurnName} Setting Pot…`
+                : 'Setting Pot…'}
+            </span>
+          </button>
         ) : (
           <button
             type="button"
@@ -67,12 +95,27 @@ export function ActionDock({
                 ? 'No Point — Wait…'
                 : canRoll
                 ? isReroll
-                  ? 'Roll Again'
+                  ? activeBetLabel
+                    ? `Roll Again (${activeBetLabel})`
+                    : 'Roll Again'
+                  : activeBetLabel
+                  ? `Roll (${activeBetLabel})`
                   : 'Roll Dice'
                 : activeTurnName
                 ? `${activeTurnName}'s Turn`
                 : 'Waiting…'}
             </span>
+            {turnSecondsLeft !== null && !isRolling && (
+              <span
+                className={`ml-0.5 rounded-full px-2 py-0.5 text-[10px] font-mono-tabular font-extrabold ${
+                  turnSecondsLeft <= 5
+                    ? 'bg-rose-500 text-white'
+                    : 'bg-black/20 text-white'
+                }`}
+              >
+                {turnSecondsLeft}s
+              </span>
+            )}
           </button>
         )}
 

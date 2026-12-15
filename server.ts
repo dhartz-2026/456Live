@@ -4,13 +4,17 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  clampStartingCash,
   createInitialTableState,
   markRollStarted,
   passBankAction,
   prepareRollEvent,
   resetMatchForRematch,
   resolveActiveRoll,
+  setBankPotAction,
+  skipChallengerTurnAction,
   startNextRoundState,
+  unlockBankPotAction,
 } from './src/shared/ceeLoEngine.ts';
 import type { StakesMode, TableState } from './src/shared/ceeLoEngine.ts';
 
@@ -21,6 +25,7 @@ interface RoomRecord {
   state: TableState;
   clients: Map<string, Set<WebSocket>>;
   rollTimer: ReturnType<typeof setTimeout> | null;
+  turnTimer: ReturnType<typeof setTimeout> | null;
   updatedAt: number;
 }
 
@@ -54,6 +59,45 @@ function broadcastToRoom(roomCode: string, payload: unknown) {
   }
 }
 
+function clearTurnTimer(room: RoomRecord) {
+  if (room.turnTimer) {
+    clearTimeout(room.turnTimer);
+    room.turnTimer = null;
+  }
+}
+
+function scheduleChallengerTurnTimer(roomCode: string) {
+  const room = rooms.get(roomCode);
+  if (!room) return;
+  clearTurnTimer(room);
+
+  const { phase, turnExpiresAt, activeTurnPlayerId, activeRoll } = room.state;
+  if (
+    phase !== 'challengers_roll' ||
+    !activeTurnPlayerId ||
+    !turnExpiresAt ||
+    activeRoll
+  ) {
+    return;
+  }
+
+  const delayMs = Math.max(50, turnExpiresAt - Date.now());
+  room.turnTimer = setTimeout(() => {
+    const currentRoom = rooms.get(roomCode);
+    if (!currentRoom) return;
+    currentRoom.turnTimer = null;
+    if (
+      currentRoom.state.phase !== 'challengers_roll' ||
+      currentRoom.state.activeRoll
+    ) {
+      return;
+    }
+
+    currentRoom.state = skipChallengerTurnAction(currentRoom.state);
+    syncRoomState(roomCode);
+  }, delayMs);
+}
+
 function syncRoomState(roomCode: string) {
   const room = rooms.get(roomCode);
   if (!room) return;
@@ -62,6 +106,7 @@ function syncRoomState(roomCode: string) {
     type: 'STATE_SYNC',
     state: room.state,
   });
+  scheduleChallengerTurnTimer(roomCode);
 }
 
 // Cleanup inactive rooms older than 6 hours
@@ -70,6 +115,7 @@ setInterval(() => {
   for (const [code, room] of rooms.entries()) {
     if (room.updatedAt < cutoff) {
       if (room.rollTimer) clearTimeout(room.rollTimer);
+      clearTurnTimer(room);
       rooms.delete(code);
     }
   }
@@ -93,18 +139,15 @@ async function startServer() {
         : Math.max(2, Math.min(12, Number(rawMax) || 12));
 
     const stakesMode: StakesMode =
-      req.body?.stakesMode === 'lives' ? 'lives' : 'points';
-    const startingLives = Math.max(
-      1,
-      Math.min(10, Math.round(Number(req.body?.startingLives) || 5))
-    );
+      req.body?.stakesMode === 'money' ? 'money' : 'fun';
+    const startingCash = clampStartingCash(Number(req.body?.startingCash) || 50);
 
     const code = generateRoomCode();
     const initialState = createInitialTableState({
       roomCode: code,
       mode: 'live',
       stakesMode,
-      startingLives,
+      startingCash,
       maxPlayers,
       playerNames: [hostName],
       playerIds: [clientId],
@@ -114,6 +157,7 @@ async function startServer() {
       state: initialState,
       clients: new Map(),
       rollTimer: null,
+      turnTimer: null,
       updatedAt: Date.now(),
     });
 
@@ -134,7 +178,7 @@ async function startServer() {
       maxPlayers: room.state.maxPlayers,
       roundNumber: room.state.roundNumber,
       stakesMode: room.state.stakesMode,
-      startingLives: room.state.startingLives,
+      startingCash: room.state.startingCash,
       players: room.state.players.map((p) => ({
         id: p.id,
         name: p.name,
@@ -209,6 +253,10 @@ async function startServer() {
           }
 
           const joinedEliminated = room.state.phase === 'match_over';
+          const initialCash =
+            joinedEliminated || room.state.stakesMode !== 'money'
+              ? 0
+              : room.state.startingCash;
 
           room.state = {
             ...room.state,
@@ -217,10 +265,11 @@ async function startServer() {
               {
                 id: clientId,
                 name: nickname,
-                score: 0,
-                lives: joinedEliminated ? 0 : room.state.startingLives,
+                cash: initialCash,
                 eliminated: joinedEliminated,
-                lostLifeRollId: null,
+                cashLossRollId: null,
+                lastCashDelta: 0,
+                currentBet: 0,
                 online: true,
                 isHost: room.state.players.length === 0,
                 dice: null,
@@ -268,11 +317,30 @@ async function startServer() {
       const room = rooms.get(boundRoomCode);
       if (!room) return;
 
+      if (type === 'SET_BANK_POT') {
+        if (room.state.bankerId !== boundClientId) return;
+        const amount = Number(msg.amount);
+        if (!Number.isFinite(amount)) return;
+        room.state = setBankPotAction(room.state, amount);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
+      if (type === 'UNLOCK_BANK_POT') {
+        if (room.state.bankerId !== boundClientId) return;
+        room.state = unlockBankPotAction(room.state);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
       if (type === 'ROLL_DICE') {
         if (room.state.activeTurnPlayerId !== boundClientId) return;
-        const rollEvent = prepareRollEvent(room.state, boundClientId);
+        const betAmount =
+          typeof msg.betAmount === 'number' ? msg.betAmount : undefined;
+        const rollEvent = prepareRollEvent(room.state, boundClientId, betAmount);
         if (!rollEvent) return;
 
+        clearTurnTimer(room);
         room.state = markRollStarted(room.state, rollEvent);
         room.updatedAt = Date.now();
 
@@ -301,8 +369,20 @@ async function startServer() {
         return;
       }
 
+      if (type === 'PASS_CHALLENGER') {
+        if (room.state.bankerId !== boundClientId) return;
+        if (room.state.phase !== 'challengers_roll' || room.state.activeRoll) return;
+        const expiresAt = room.state.turnExpiresAt;
+        if (!expiresAt || Date.now() < expiresAt - 250) return;
+        clearTurnTimer(room);
+        room.state = skipChallengerTurnAction(room.state);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
       if (type === 'NEXT_ROUND') {
         if (room.state.phase !== 'round_summary') return;
+        clearTurnTimer(room);
         room.state = startNextRoundState(room.state);
         syncRoomState(boundRoomCode);
         return;
@@ -313,6 +393,7 @@ async function startServer() {
           clearTimeout(room.rollTimer);
           room.rollTimer = null;
         }
+        clearTurnTimer(room);
         room.state = resetMatchForRematch(room.state);
         syncRoomState(boundRoomCode);
         return;

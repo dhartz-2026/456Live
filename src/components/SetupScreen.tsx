@@ -1,18 +1,19 @@
 import { useState } from 'react';
-import { ArrowRight, Heart, Link2, Smartphone, Trophy, Users } from 'lucide-react';
+import { ArrowRight, Banknote, Dices, Link2, Smartphone, Users } from 'lucide-react';
+import { clampStartingCash } from '../shared/ceeLoEngine';
 import type { StakesMode } from '../shared/ceeLoEngine';
 
 interface SetupScreenProps {
   onStartLocalGame: (
     playerNames: string[],
     stakesMode: StakesMode,
-    startingLives: number
+    startingCash: number
   ) => void;
   onCreateLiveRoom: (
     hostName: string,
     maxPlayers: number | null,
     stakesMode: StakesMode,
-    startingLives: number
+    startingCash: number
   ) => Promise<void>;
   onJoinRoomCode: (code: string) => void;
   isCreatingRoom: boolean;
@@ -20,7 +21,7 @@ interface SetupScreenProps {
 }
 
 const PRESET_COUNTS = [2, 3, 4, 5, 6];
-const LIVES_PRESETS = [3, 5, 10];
+const CASH_PRESETS = [20, 50, 100];
 
 export function SetupScreen({
   onStartLocalGame,
@@ -30,8 +31,8 @@ export function SetupScreen({
   setupError,
 }: SetupScreenProps) {
   const [selectedMode, setSelectedMode] = useState<'local' | 'live'>('local');
-  const [stakesMode, setStakesMode] = useState<StakesMode>('points');
-  const [startingLives, setStartingLives] = useState<number>(5);
+  const [stakesMode, setStakesMode] = useState<StakesMode>('money');
+  const [startingCash, setStartingCash] = useState<number>(50);
 
   // 1-Screen Pass & Play state
   const [playerCount, setPlayerCount] = useState<number>(4);
@@ -52,8 +53,8 @@ export function SetupScreen({
     setIsCustomCount(!PRESET_COUNTS.includes(clamped));
   };
 
-  const handleSetLives = (lives: number) => {
-    setStartingLives(Math.max(1, Math.min(10, lives)));
+  const handleSetCash = (cash: number) => {
+    setStartingCash(clampStartingCash(cash));
   };
 
   const handleStartLocal = (e: React.FormEvent) => {
@@ -61,7 +62,7 @@ export function SetupScreen({
     const activeNames = nicknames
       .slice(0, playerCount)
       .map((name, idx) => name.trim() || `Player ${idx + 1}`);
-    onStartLocalGame(activeNames, stakesMode, startingLives);
+    onStartLocalGame(activeNames, stakesMode, startingCash);
   };
 
   const handleCreateLive = async (e: React.FormEvent) => {
@@ -70,7 +71,7 @@ export function SetupScreen({
       hostName.trim() || 'Host',
       maxPlayers,
       stakesMode,
-      startingLives
+      startingCash
     );
   };
 
@@ -134,16 +135,16 @@ export function SetupScreen({
           </button>
         </div>
 
-        {/* Stakes & Lives Selector (shared across 1-Screen & Multi-Screen) */}
+        {/* Stakes Selector: Play for Fun vs Play for Money */}
         <div className="mt-5 rounded-2xl border border-gray-200 bg-gray-50/70 p-4 space-y-3.5">
           <div className="flex items-center justify-between gap-2">
             <span className="text-xs font-bold text-[#111817]">
               Game Stakes
             </span>
             <span className="text-xs text-[#6B7280]">
-              {stakesMode === 'lives'
-                ? 'Last player standing wins'
-                : 'Cumulative points across rounds'}
+              {stakesMode === 'money'
+                ? 'Bank Pot stakes · $0 = Bystander'
+                : 'Zero scorekeeping · Pure bragging rights'}
             </span>
           </div>
 
@@ -155,82 +156,82 @@ export function SetupScreen({
             <button
               type="button"
               role="tab"
-              aria-selected={stakesMode === 'points'}
-              onClick={() => setStakesMode('points')}
+              aria-selected={stakesMode === 'fun'}
+              onClick={() => setStakesMode('fun')}
               className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-bold transition-all cursor-pointer ${
-                stakesMode === 'points'
+                stakesMode === 'fun'
                   ? 'bg-white text-[#111817] shadow-xs'
                   : 'text-[#6B7280] hover:text-[#111817]'
               }`}
             >
-              <Trophy className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
-              <span>🏆 Play for Fun (Points Mode)</span>
+              <Dices className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+              <span>🎲 Play for Fun (No Points)</span>
             </button>
 
             <button
               type="button"
               role="tab"
-              aria-selected={stakesMode === 'lives'}
-              onClick={() => setStakesMode('lives')}
+              aria-selected={stakesMode === 'money'}
+              onClick={() => setStakesMode('money')}
               className={`inline-flex items-center justify-center gap-2 rounded-lg px-3.5 py-2.5 text-xs font-bold transition-all cursor-pointer ${
-                stakesMode === 'lives'
-                  ? 'bg-white text-rose-700 shadow-xs'
+                stakesMode === 'money'
+                  ? 'bg-white text-emerald-800 shadow-xs'
                   : 'text-[#6B7280] hover:text-[#111817]'
               }`}
             >
-              <Heart className="h-3.5 w-3.5 text-rose-500 fill-rose-500 shrink-0" aria-hidden="true" />
-              <span>❤️ Play for Lives (Elimination Mode)</span>
+              <Banknote className="h-3.5 w-3.5 text-emerald-600 shrink-0" aria-hidden="true" />
+              <span>💰 Play for Money (Bank Pot)</span>
             </button>
           </div>
 
-          {stakesMode === 'lives' && (
+          {stakesMode === 'money' && (
             <div className="pt-1 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <div>
                 <div className="text-xs font-bold text-[#111817]">
-                  Starting Lives (1–10)
+                  Starting Cash Buy-In ($10–$100 Max)
                 </div>
                 <div className="text-[11px] text-[#6B7280]">
-                  Lose 1 ❤️ per hand lost · 0 ❤️ eliminates a player
+                  Virtual play money · Last player holding cash wins the table
                 </div>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {LIVES_PRESETS.map((preset) => (
+                {CASH_PRESETS.map((preset) => (
                   <button
                     key={preset}
                     type="button"
-                    onClick={() => handleSetLives(preset)}
+                    onClick={() => handleSetCash(preset)}
                     className={`rounded-full px-3.5 py-1.5 text-xs font-bold tabular-nums transition-all cursor-pointer ${
-                      startingLives === preset
-                        ? 'bg-rose-600 text-white shadow-xs'
-                        : 'bg-white border border-gray-200 text-[#111817] hover:bg-rose-50'
+                      startingCash === preset
+                        ? 'bg-[#059669] text-white shadow-xs'
+                        : 'bg-white border border-gray-200 text-[#111817] hover:bg-emerald-50'
                     }`}
                   >
-                    ❤️ {preset}
+                    💰 ${preset}
                   </button>
                 ))}
 
                 <div className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-1">
                   <button
                     type="button"
-                    onClick={() => handleSetLives(startingLives - 1)}
-                    disabled={startingLives <= 1}
-                    className="h-6 w-6 rounded-full bg-gray-100 text-xs font-bold text-[#111817] hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
-                    aria-label="Decrease starting lives"
+                    onClick={() => handleSetCash(startingCash - 5)}
+                    disabled={startingCash <= 10}
+                    className="h-6 w-7 rounded-full bg-gray-100 text-[11px] font-bold text-[#111817] hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
+                    aria-label="Decrease starting cash by 5 dollars"
                   >
-                    −
+                    −$5
                   </button>
-                  <span className="w-8 text-center text-xs font-mono-tabular font-bold text-[#111817]">
-                    {startingLives}
+                  <span className="w-11 text-center text-xs font-mono-tabular font-bold text-[#111817]">
+                    ${startingCash}
                   </span>
                   <button
                     type="button"
-                    onClick={() => handleSetLives(startingLives + 1)}
-                    disabled={startingLives >= 10}
-                    className="h-6 w-6 rounded-full bg-gray-100 text-xs font-bold text-[#111817] hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
-                    aria-label="Increase starting lives"
+                    onClick={() => handleSetCash(startingCash + 5)}
+                    disabled={startingCash >= 100}
+                    className="h-6 w-7 rounded-full bg-gray-100 text-[11px] font-bold text-[#111817] hover:bg-gray-200 disabled:opacity-40 cursor-pointer"
+                    aria-label="Increase starting cash by 5 dollars"
                   >
-                    +
+                    +$5
                   </button>
                 </div>
               </div>
@@ -352,9 +353,9 @@ export function SetupScreen({
 
             <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-[#6B7280]">
-                {stakesMode === 'lives'
-                  ? `Everyone starts with ${startingLives} ❤️ · Last player standing wins.`
-                  : 'Runs locally in your browser with instant turn handoffs.'}
+                {stakesMode === 'money'
+                  ? `Everyone starts with 💰 $${startingCash} · Banker locks the Bank Pot each round.`
+                  : 'Casual bragging rights · No points, no cash, no elimination.'}
               </p>
               <button
                 type="submit"
@@ -481,7 +482,7 @@ export function SetupScreen({
 
             <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-[#6B7280]">
-                Generates a live <span className="font-mono-tabular">/room/[code]</span> link · Zero login required.
+                Generates a live <span className="font-mono-tabular">/room/[code]</span> link · 15s shot clock keeps turns moving.
               </p>
               <button
                 type="submit"
@@ -531,10 +532,10 @@ export function SetupScreen({
             Two Ways to Play
           </div>
           <h2 className="mt-1 text-lg font-extrabold tracking-tight">
-            Points or Elimination Lives
+            Play for Fun or Bank Pot
           </h2>
           <p className="mt-1.5 text-xs text-emerald-50/90 leading-relaxed">
-            Play casual rounds for points, or switch to Lives Mode where every lost hand costs a heart ❤️ until only one survivor claims the Match Champion crown!
+            Roll casually with zero points, or stake up to $100 in Bank Pot Mode where the Banker locks the pot, keeps cash in reserve, and Challengers have 15 seconds to shoot!
           </p>
         </div>
       </aside>

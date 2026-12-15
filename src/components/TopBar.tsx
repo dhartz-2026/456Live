@@ -4,7 +4,7 @@ import type { StakesMode } from '../shared/ceeLoEngine';
 interface TopBarProps {
   statusLabel: string;
   stakesMode: StakesMode | null;
-  startingLives: number;
+  startingCash: number;
   isLiveRoom: boolean;
   inGame: boolean;
   soundMuted: boolean;
@@ -18,7 +18,7 @@ interface TopBarProps {
 export function TopBar({
   statusLabel,
   stakesMode,
-  startingLives,
+  startingCash,
   isLiveRoom,
   inGame,
   soundMuted,
@@ -29,10 +29,10 @@ export function TopBar({
   onToggleSound,
 }: TopBarProps) {
   const stakesBadge =
-    stakesMode === 'lives'
-      ? `❤️ ${startingLives} Lives Mode`
-      : stakesMode === 'points'
-      ? '🏆 Points Mode'
+    stakesMode === 'money'
+      ? `💰 $${startingCash} Buy-In`
+      : stakesMode === 'fun'
+      ? '🎲 Play for Fun'
       : null;
 
   return (
@@ -80,7 +80,13 @@ export function TopBar({
         {/* Mobile compact status + stakes pill */}
         <div className="md:hidden flex items-center gap-1.5 min-w-0">
           {stakesBadge && (
-            <span className="inline-flex items-center rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-bold text-[#111817] whitespace-nowrap shrink-0">
+            <span
+              className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap shrink-0 ${
+                stakesMode === 'money'
+                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
+                  : 'bg-white border-gray-200 text-[#111817]'
+              }`}
+            >
               {stakesBadge}
             </span>
           )}
@@ -105,9 +111,9 @@ export function TopBar({
         {stakesBadge && (
           <span
             className={`inline-flex items-center rounded-full border px-3.5 py-1.5 text-xs font-bold whitespace-nowrap shadow-2xs ${
-              stakesMode === 'lives'
-                ? 'bg-rose-50/90 border-rose-200 text-rose-800'
-                : 'bg-emerald-50/90 border-emerald-200 text-emerald-800'
+              stakesMode === 'money'
+                ? 'bg-emerald-50/90 border-emerald-200 text-emerald-800'
+                : 'bg-white border-gray-200 text-[#111817]'
             }`}
           >
             {stakesBadge}

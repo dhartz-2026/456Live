@@ -1,5 +1,5 @@
 import { useEffect } from 'react';
-import { Crown, Flame, Heart, ShieldAlert, X } from 'lucide-react';
+import { Banknote, Clock, Crown, Flame, ShieldAlert, X } from 'lucide-react';
 
 interface RulesModalProps {
   isOpen: boolean;
@@ -66,23 +66,23 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-emerald-700">
               <Crown className="h-4 w-4" aria-hidden="true" />
-              <span>Step 1 — Banker Rolls First</span>
+              <span>Step 1 — Bank Pot &amp; Banker Roll</span>
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                Before rolling, the Banker can tap <strong className="text-[#111817]">Pass Bank</strong> to hand the crown to the next surviving player.
+                In <strong className="text-[#111817]">Play for Money</strong>, the Banker locks how much of their cash goes into <strong className="text-[#111817]">The Bank Pot</strong> before rolling—holding some cash in <strong className="text-[#111817]">Reserve</strong> keeps them in the game if the pot gets wiped out!
               </li>
               <li>
-                <strong className="text-[#111817]">4-5-6 (Only Auto-Sweep):</strong> Immediately sweeps and wins the round against all Challengers and keeps the Bank.
+                Before rolling, the Banker can tap <strong className="text-[#111817]">Pass Bank</strong> (returning any pot to their cash) to hand the crown to the next player.
               </li>
               <li>
-                <strong className="text-[#111817]">Trips / All the Boys (1-1-1 to 6-6-6):</strong> Triggers confetti and locks in as the Banker&apos;s <strong className="text-[#111817]">Target Hand</strong>—Challengers still roll for a chance to tie (matching Trips) or beat it (higher Trips or 4-5-6)!
+                <strong className="text-[#111817]">4-5-6 (Only Auto-Sweep):</strong> Immediately sweeps the table and keeps the Bank.
               </li>
               <li>
-                <strong className="text-[#111817]">Points 2–6 (Pair + Odd Die):</strong> Locks in the Target Point for Challengers to beat.
+                <strong className="text-[#111817]">Trips / All the Boys (1-1-1 to 6-6-6):</strong> Locks in as the Banker&apos;s <strong className="text-[#111817]">Target Hand</strong>—Challengers still roll to tie or beat it with higher Trips or 4-5-6!
               </li>
               <li>
-                <strong className="text-[#111817]">1-2-3 or Point 1 (Pair + 1):</strong> Instant bust—Banker loses to all Challengers and passes the crown.
+                <strong className="text-[#111817]">1-2-3 or Point 1:</strong> Instant bust—the entire Bank Pot pays out to the Challengers and the crown passes.
               </li>
             </ul>
           </div>
@@ -90,31 +90,35 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-[#111817]">
               <Flame className="h-4 w-4 text-amber-500" aria-hidden="true" />
-              <span>Step 2 — Challengers &amp; First-to-Roll Lock</span>
+              <span>Step 2 — Challengers, Bets &amp; Takeovers</span>
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                <strong className="text-[#111817]">4-5-6:</strong> Beats any Banker hand (including 6-6-6 or Point 6) and claims the Banker seat.
+                Each Challenger bets against the live money remaining in <strong className="text-[#111817]">The Bank Pot</strong>. If Challengers drain the pot to $0, the round ends and the Bank passes!
               </li>
               <li>
-                <strong className="text-[#111817]">Trips vs. Banker&apos;s Trips:</strong> Higher Trips beats the Banker and claims the crown; exact matching Trips is a <strong className="text-[#111817]">Push (Tie)</strong> with no payout or takeover; lower Trips loses.
-              </li>
-              <li>
-                <strong className="text-[#111817]">Trips vs. Banker&apos;s Point (2–6):</strong> Any Trips beats a regular Point and claims the Banker seat.
-              </li>
-              <li>
-                <strong className="text-[#111817]">First-to-Roll Lock:</strong> The first Challenger in turn order to beat the Bank with 4-5-6 or Trips locks the <strong className="text-[#111817]">Next Banker</strong> crown for next round.
+                <strong className="text-[#111817]">4-5-6 or Higher Trips:</strong> Beats the Banker and claims the Banker seat (first-to-roll lock rule applies). Matching Trips or matching Points is a <strong className="text-[#111817]">Push</strong>.
               </li>
             </ul>
           </div>
 
           <div className="bento-card p-4">
-            <div className="flex items-center gap-2 font-bold text-rose-700">
-              <Heart className="h-4 w-4 fill-rose-500 text-rose-500" aria-hidden="true" />
-              <span>Play for Fun vs. Play for Lives</span>
+            <div className="flex items-center gap-2 font-bold text-amber-700">
+              <Clock className="h-4 w-4 text-amber-600" aria-hidden="true" />
+              <span>15-Second Shot Clock (Pace of Play)</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              In <strong className="text-[#111817]">Points Mode</strong>, winners earn +1 pt per defeated opponent. In <strong className="text-[#111817]">Lives Mode</strong>, losing a hand deducts 1 ❤️—reaching 0 ❤️ eliminates a player (and passes the Bank if the Banker is eliminated) until 1 Match Champion remains.
+              Each Challenger has <strong className="text-[#111817]">15 seconds</strong> to throw once their turn starts. If they don&apos;t roll in time, the Banker automatically passes them and moves on to the next bet.
+            </p>
+          </div>
+
+          <div className="bento-card p-4">
+            <div className="flex items-center gap-2 font-bold text-emerald-700">
+              <Banknote className="h-4 w-4 text-emerald-600" aria-hidden="true" />
+              <span>Play for Fun vs. Play for Money</span>
+            </div>
+            <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
+              <strong className="text-[#111817]">Play for Fun</strong> has zero points or elimination—just pure bragging rights. In <strong className="text-[#111817]">Play for Money</strong> (up to $100 buy-in), anyone who drops to $0 becomes an <strong className="text-[#111817]">Out — Bystander</strong> until 1 player holds all the cash!
             </p>
           </div>
 

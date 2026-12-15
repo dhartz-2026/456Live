@@ -14,7 +14,10 @@ import {
   prepareRollEvent,
   resetMatchForRematch,
   resolveActiveRoll,
+  setBankPotAction,
+  skipChallengerTurnAction,
   startNextRoundState,
+  unlockBankPotAction,
 } from './shared/ceeLoEngine';
 import type { StakesMode, TableState } from './shared/ceeLoEngine';
 import { fireConfettiBurst } from './utils/confetti';
@@ -55,7 +58,7 @@ export default function App() {
     playerCount: number;
     maxPlayers: number | null;
     stakesMode: StakesMode;
-    startingLives: number;
+    startingCash: number;
   } | null>(null);
 
   const [isCreatingRoom, setIsCreatingRoom] = useState(false);
@@ -63,6 +66,10 @@ export default function App() {
   const [setupError, setSetupError] = useState<string | null>(null);
   const [roomError, setRoomError] = useState<string | null>(null);
   const [rerollCooldownActive, setRerollCooldownActive] = useState(false);
+
+  const [draftBankPot, setDraftBankPot] = useState<number>(10);
+  const [challengerBet, setChallengerBet] = useState<number>(10);
+  const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
 
   const [rulesOpen, setRulesOpen] = useState(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => {
@@ -90,6 +97,85 @@ export default function App() {
     }, 1650);
   }, []);
 
+  // Sync default Bank Pot draft when entering a new banker_roll phase in Money Mode
+  useEffect(() => {
+    if (!table || table.stakesMode !== 'money') return;
+    if (table.phase !== 'banker_roll' || table.bankerHasRolled) return;
+    const banker = table.players.find((p) => p.id === table.bankerId);
+    if (!banker) return;
+    const totalWealth = banker.cash + table.bankPot;
+    if (table.bankPot > 0) {
+      setDraftBankPot(table.bankPot);
+    } else if (totalWealth > 0) {
+      setDraftBankPot(Math.max(1, Math.min(totalWealth, Math.max(5, Math.floor(totalWealth / 2)))));
+    }
+  }, [
+    table?.roundNumber,
+    table?.phase,
+    table?.bankerId,
+    table?.bankerHasRolled,
+    table?.stakesMode,
+  ]);
+
+  // Sync default Challenger Bet when turn moves to a new Challenger in Money Mode
+  useEffect(() => {
+    if (!table || table.stakesMode !== 'money') return;
+    if (table.phase !== 'challengers_roll' || !table.activeTurnPlayerId) return;
+    const active = table.players.find((p) => p.id === table.activeTurnPlayerId);
+    if (!active) return;
+    const maxBet = Math.max(1, Math.min(active.cash, table.bankPot));
+    setChallengerBet(Math.min(maxBet, 10));
+  }, [
+    table?.roundNumber,
+    table?.phase,
+    table?.activeTurnPlayerId,
+    table?.stakesMode,
+  ]);
+
+  // 15-second Challenger Shot Clock countdown (and automatic skip in 1-Screen local mode)
+  useEffect(() => {
+    if (
+      !table ||
+      table.phase !== 'challengers_roll' ||
+      !table.turnExpiresAt ||
+      table.activeRoll
+    ) {
+      setTurnSecondsLeft(null);
+      return;
+    }
+
+    const expiresAt = table.turnExpiresAt;
+    const updateCountdown = () => {
+      const remainingMs = expiresAt - Date.now();
+      const secs = Math.max(0, Math.ceil(remainingMs / 1000));
+      setTurnSecondsLeft(secs);
+      if (remainingMs <= 0 && table.mode === 'local') {
+        soundEngine.playUiClick();
+        setTable((prev) => {
+          if (
+            !prev ||
+            prev.mode !== 'local' ||
+            prev.phase !== 'challengers_roll' ||
+            prev.activeRoll
+          ) {
+            return prev;
+          }
+          return skipChallengerTurnAction(prev);
+        });
+      }
+    };
+
+    updateCountdown();
+    const interval = setInterval(updateCountdown, 250);
+    return () => clearInterval(interval);
+  }, [
+    table?.mode,
+    table?.phase,
+    table?.turnExpiresAt,
+    table?.activeRoll,
+    table?.activeTurnPlayerId,
+  ]);
+
   // Brief 0.9s pause when an unmatched roll lands so everyone sees the miss before "Roll Again" activates
   useEffect(() => {
     const unmatchedId = table?.lastUnmatchedNotice?.rollId ?? null;
@@ -116,7 +202,7 @@ export default function App() {
     }
   }, [table?.lastCelebration?.id]);
 
-  // Trigger synchronized confetti + fanfare when Match Champion wins in Lives mode
+  // Trigger synchronized confetti + fanfare when Match Champion wins in Money mode
   useEffect(() => {
     if (table?.phase === 'match_over' && table.matchWinnerId) {
       const champKey = `${table.roomCode ?? 'local'}-${table.roundNumber}-${table.matchWinnerId}`;
@@ -222,8 +308,8 @@ export default function App() {
         setRoomPreview({
           playerCount: info.playerCount ?? 0,
           maxPlayers: info.maxPlayers ?? null,
-          stakesMode: info.stakesMode === 'lives' ? 'lives' : 'points',
-          startingLives: Number(info.startingLives) || 5,
+          stakesMode: info.stakesMode === 'money' ? 'money' : 'fun',
+          startingCash: Number(info.startingCash) || 50,
         });
         setRoomError(null);
         if (savedNick) {
@@ -269,7 +355,7 @@ export default function App() {
   }, []);
 
   const handleStartLocalGame = useCallback(
-    (playerNames: string[], stakesMode: StakesMode, startingLives: number) => {
+    (playerNames: string[], stakesMode: StakesMode, startingCash: number) => {
       soundEngine.playUiClick();
       lastCelebrationIdRef.current = null;
       lastChampionRoundRef.current = null;
@@ -279,7 +365,7 @@ export default function App() {
         roomCode: null,
         mode: 'local',
         stakesMode,
-        startingLives,
+        startingCash,
         maxPlayers: null,
         playerNames,
       });
@@ -293,7 +379,7 @@ export default function App() {
       hostName: string,
       maxPlayers: number | null,
       stakesMode: StakesMode,
-      startingLives: number
+      startingCash: number
     ) => {
       setIsCreatingRoom(true);
       setSetupError(null);
@@ -305,7 +391,7 @@ export default function App() {
             hostName,
             maxPlayers,
             stakesMode,
-            startingLives,
+            startingCash,
             clientId: clientIdRef.current,
           }),
         });
@@ -380,6 +466,29 @@ export default function App() {
     });
   }, []);
 
+  const handleLockBankPot = useCallback(
+    (amount: number) => {
+      if (!table) return;
+      soundEngine.playUiClick();
+      if (table.mode === 'live') {
+        wsRef.current?.send(JSON.stringify({ type: 'SET_BANK_POT', amount }));
+        return;
+      }
+      setTable((prev) => (prev ? setBankPotAction(prev, amount) : prev));
+    },
+    [table]
+  );
+
+  const handleUnlockBankPot = useCallback(() => {
+    if (!table) return;
+    soundEngine.playUiClick();
+    if (table.mode === 'live') {
+      wsRef.current?.send(JSON.stringify({ type: 'UNLOCK_BANK_POT' }));
+      return;
+    }
+    setTable((prev) => (prev ? unlockBankPotAction(prev) : prev));
+  }, [table]);
+
   const handleRoll = useCallback(() => {
     if (
       !table ||
@@ -391,19 +500,43 @@ export default function App() {
       return;
     }
 
+    if (
+      table.stakesMode === 'money' &&
+      table.phase === 'banker_roll' &&
+      !table.bankPotLocked
+    ) {
+      return;
+    }
+
+    const activePlayer = table.players.find(
+      (p) => p.id === table.activeTurnPlayerId
+    );
+    const betAmount =
+      table.stakesMode === 'money' &&
+      table.phase === 'challengers_roll' &&
+      activePlayer
+        ? Math.max(
+            1,
+            Math.min(
+              Math.max(1, Math.min(activePlayer.cash, table.bankPot)),
+              Math.round(challengerBet || 1)
+            )
+          )
+        : undefined;
+
     if (table.mode === 'live') {
       if (table.activeTurnPlayerId !== clientIdRef.current) return;
-      wsRef.current?.send(JSON.stringify({ type: 'ROLL_DICE' }));
+      wsRef.current?.send(JSON.stringify({ type: 'ROLL_DICE', betAmount }));
       return;
     }
 
     const activeId = table.activeTurnPlayerId;
     if (!activeId) return;
-    const rollEvent = prepareRollEvent(table, activeId);
+    const rollEvent = prepareRollEvent(table, activeId, betAmount);
     if (!rollEvent) return;
 
     setTable(markRollStarted(table, rollEvent));
-  }, [table, rerollCooldownActive]);
+  }, [table, rerollCooldownActive, challengerBet]);
 
   // Called by CircularDicePitCanvas the moment all 3 dice naturally decelerate to speed < 0.15
   const handlePhysicsSettled = useCallback((rollId: string) => {
@@ -439,7 +572,7 @@ export default function App() {
     setTable((prev) => (prev ? startNextRoundState(prev) : prev));
   }, [table]);
 
-  const handlePlayAgainResetLives = useCallback(() => {
+  const handlePlayAgainResetCash = useCallback(() => {
     if (!table) return;
     soundEngine.playUiClick();
     lastCelebrationIdRef.current = null;
@@ -471,18 +604,69 @@ export default function App() {
 
   const survivingCount = table ? getSurvivingPlayers(table.players).length : 0;
   const isRolling = Boolean(table?.activeRoll);
+  const banker = table
+    ? table.players.find((p) => p.id === table.bankerId) ?? null
+    : null;
+  const activePlayer = table
+    ? table.players.find((p) => p.id === table.activeTurnPlayerId) ?? null
+    : null;
+
+  const totalBankerWealth = banker && table ? banker.cash + table.bankPot : 0;
+  const clampedDraftBankPot = Math.max(
+    1,
+    Math.min(Math.max(1, totalBankerWealth), Math.round(draftBankPot || 1))
+  );
+
+  const maxChallengerBet =
+    activePlayer && table ? Math.min(activePlayer.cash, table.bankPot) : 1;
+  const clampedChallengerBet = Math.max(
+    1,
+    Math.min(Math.max(1, maxChallengerBet), Math.round(challengerBet || 1))
+  );
+
+  const needsBankPotLock = Boolean(
+    table &&
+      table.stakesMode === 'money' &&
+      table.phase === 'banker_roll' &&
+      !table.bankerHasRolled &&
+      !table.bankPotLocked &&
+      survivingCount >= 2
+  );
+
+  const canLockBankPot = Boolean(
+    needsBankPotLock &&
+      (table?.mode === 'local' || table?.bankerId === clientIdRef.current)
+  );
+
   const canRollNow = Boolean(
     table &&
       !table.activeRoll &&
+      !needsBankPotLock &&
       table.phase !== 'round_summary' &&
       table.phase !== 'match_over' &&
       survivingCount >= 2 &&
+      (table.stakesMode !== 'money' ||
+        table.phase === 'banker_roll' ||
+        (activePlayer && activePlayer.cash > 0 && table.bankPot > 0)) &&
       (table.mode === 'local' || table.activeTurnPlayerId === clientIdRef.current)
   );
+
   const isReroll = Boolean(
     table?.lastUnmatchedNotice &&
       table.lastUnmatchedNotice.playerId === table.activeTurnPlayerId
   );
+
+  const activeBetLabel =
+    table && table.stakesMode === 'money'
+      ? table.phase === 'banker_roll' && table.bankPotLocked
+        ? `$${table.bankPot} Pot`
+        : table.phase === 'challengers_roll'
+        ? isReroll && activePlayer?.currentBet
+          ? `$${activePlayer.currentBet}`
+          : `$${clampedChallengerBet}`
+        : null
+      : null;
+
   const canPassBankNow = Boolean(
     table &&
       !table.activeRoll &&
@@ -492,8 +676,7 @@ export default function App() {
       (table.mode === 'local' || table.bankerId === clientIdRef.current)
   );
   const canNextRound = Boolean(table && table.phase === 'round_summary');
-  const activeTurnName =
-    table?.players.find((p) => p.id === table.activeTurnPlayerId)?.name ?? null;
+  const activeTurnName = activePlayer?.name ?? null;
 
   const matchChampion =
     table?.phase === 'match_over' && table.matchWinnerId
@@ -525,8 +708,10 @@ export default function App() {
       <main className="glass-workspace mx-auto max-w-[1260px] p-4 sm:p-6 lg:p-8">
         <TopBar
           statusLabel={statusLabel}
-          stakesMode={table?.stakesMode ?? (pendingRoomCode ? roomPreview?.stakesMode ?? null : null)}
-          startingLives={table?.startingLives ?? roomPreview?.startingLives ?? 5}
+          stakesMode={
+            table?.stakesMode ?? (pendingRoomCode ? roomPreview?.stakesMode ?? null : null)
+          }
+          startingCash={table?.startingCash ?? roomPreview?.startingCash ?? 50}
           isLiveRoom={isLiveRoom}
           inGame={Boolean(table)}
           soundMuted={soundMuted}
@@ -549,6 +734,13 @@ export default function App() {
             rerollCooldownActive={rerollCooldownActive}
             canPassBankNow={canPassBankNow}
             canNextRound={canNextRound}
+            draftBankPot={clampedDraftBankPot}
+            onDraftBankPotChange={setDraftBankPot}
+            onLockBankPot={handleLockBankPot}
+            onUnlockBankPot={handleUnlockBankPot}
+            challengerBet={clampedChallengerBet}
+            onChallengerBetChange={setChallengerBet}
+            turnSecondsLeft={turnSecondsLeft}
             onRoll={handleRoll}
             onPassBank={handlePassBank}
             onNextRound={handleNextRound}
@@ -560,8 +752,8 @@ export default function App() {
             roomCode={pendingRoomCode}
             playerCount={roomPreview?.playerCount ?? 0}
             maxPlayers={roomPreview?.maxPlayers ?? null}
-            stakesMode={roomPreview?.stakesMode ?? 'points'}
-            startingLives={roomPreview?.startingLives ?? 5}
+            stakesMode={roomPreview?.stakesMode ?? 'money'}
+            startingCash={roomPreview?.startingCash ?? 50}
             roomError={roomError}
             isJoining={isJoiningRoom}
             onJoin={handleJoinFromCard}
@@ -585,11 +777,17 @@ export default function App() {
           canRoll={canRollNow}
           isReroll={isReroll}
           rerollCooldownActive={rerollCooldownActive}
+          needsBankPotLock={needsBankPotLock}
+          draftBankPot={clampedDraftBankPot}
+          canLockBankPot={canLockBankPot}
+          activeBetLabel={activeBetLabel}
           canPassBank={canPassBankNow}
           canNextRound={canNextRound}
           isRolling={isRolling}
           activeTurnName={activeTurnName}
+          turnSecondsLeft={turnSecondsLeft}
           onRoll={handleRoll}
+          onLockBankPot={() => handleLockBankPot(clampedDraftBankPot)}
           onPassBank={handlePassBank}
           onNextRound={handleNextRound}
           onSendReaction={handleSendReaction}
@@ -599,8 +797,8 @@ export default function App() {
       <MatchChampionModal
         champion={matchChampion}
         roundsPlayed={table?.roundNumber ?? 1}
-        startingLives={table?.startingLives ?? 5}
-        onPlayAgainResetLives={handlePlayAgainResetLives}
+        startingCash={table?.startingCash ?? 50}
+        onPlayAgainResetCash={handlePlayAgainResetCash}
         onNewGameSetup={handleNewGame}
       />
 
