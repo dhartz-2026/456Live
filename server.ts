@@ -90,7 +90,7 @@ async function startServer() {
     const maxPlayers =
       rawMax === null || rawMax === undefined || rawMax === 'unlimited'
         ? null
-        : Math.max(2, Math.min(10, Number(rawMax) || 10));
+        : Math.max(2, Math.min(12, Number(rawMax) || 12));
 
     const stakesMode: StakesMode =
       req.body?.stakesMode === 'lives' ? 'lives' : 'points';

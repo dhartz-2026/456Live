@@ -288,9 +288,16 @@ export function GameTable({
       ? 'celebrate'
       : pitOutcome?.isAutoLoss
       ? 'bust'
-      : table.bankerPoint !== null
+      : table.bankerPoint !== null || table.bankerTrips !== null
       ? 'point'
       : 'none';
+
+  const targetHandText =
+    table.bankerTrips !== null
+      ? `Target Hand: All the Boys (${table.bankerTrips}-${table.bankerTrips}-${table.bankerTrips})`
+      : table.bankerPoint !== null
+      ? `Target Point: ${table.bankerPoint}`
+      : null;
 
   const sortedLeaderboard = [...table.players].sort((a, b) => {
     if (table.stakesMode === 'lives') {
@@ -402,8 +409,8 @@ export function GameTable({
             <span className="text-xs font-semibold text-[#6B7280] tabular-nums">
               Round {table.roundNumber} ·{' '}
               {table.phase === 'banker_roll'
-                ? 'Banker Sets the Point'
-                : `Target Point: ${table.bankerPoint ?? '—'}`}
+                ? 'Banker Sets the Hand'
+                : targetHandText ?? 'Target: —'}
             </span>
           </div>
         )
@@ -424,18 +431,18 @@ export function GameTable({
 
             {/* Central Circular Rigid-Body Physics Dice Pit */}
             <div className="relative z-10 flex flex-col items-center justify-center text-center">
-              <div className="mb-2 inline-flex items-center gap-2 rounded-full bg-white/95 border border-gray-200 px-3.5 py-1 text-[11px] font-bold text-[#111817] shadow-2xs">
+              <div className="mb-2 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full bg-white/95 border border-gray-200 px-3.5 py-1 text-[11px] font-bold text-[#111817] shadow-2xs">
                 <Crown className="h-3 w-3 text-amber-600" aria-hidden="true" />
                 <span className="truncate max-w-[140px]">
                   Bank: {banker?.name ?? '—'}
                 </span>
-                {table.bankerPoint !== null && (
+                {targetHandText && (
                   <>
                     <span className="text-gray-300" aria-hidden="true">
                       ·
                     </span>
                     <span className="text-emerald-700">
-                      Target Pt {table.bankerPoint}
+                      {targetHandText}
                     </span>
                   </>
                 )}

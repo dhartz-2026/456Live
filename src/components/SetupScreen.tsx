@@ -21,14 +21,6 @@ interface SetupScreenProps {
 
 const PRESET_COUNTS = [2, 3, 4, 5, 6];
 const LIVES_PRESETS = [3, 5, 10];
-const LIVE_MAX_OPTIONS: { label: string; value: number | null }[] = [
-  { label: '2', value: 2 },
-  { label: '4', value: 4 },
-  { label: '6', value: 6 },
-  { label: '8', value: 8 },
-  { label: '10', value: 10 },
-  { label: 'Unlimited', value: null },
-];
 
 export function SetupScreen({
   onStartLocalGame,
@@ -51,6 +43,7 @@ export function SetupScreen({
   // Multi-Screen Live state
   const [hostName, setHostName] = useState<string>('Host');
   const [maxPlayers, setMaxPlayers] = useState<number | null>(6);
+  const [isCustomLiveMax, setIsCustomLiveMax] = useState<boolean>(false);
   const [joinCodeInput, setJoinCodeInput] = useState<string>('');
 
   const handleSelectCount = (count: number) => {
@@ -394,27 +387,95 @@ export function SetupScreen({
             </div>
 
             <div>
-              <label className="block text-xs font-bold text-[#111817]">
-                Max Players
-              </label>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs font-bold text-[#111817]">
+                  Number of Players (Max Seats)
+                </label>
+                <span className="text-xs text-[#6B7280] tabular-nums">
+                  {maxPlayers === null ? 'Unlimited seats' : `${maxPlayers} seats max`}
+                </span>
+              </div>
               <div className="mt-2.5 flex flex-wrap items-center gap-2">
-                {LIVE_MAX_OPTIONS.map((opt) => {
-                  const active = maxPlayers === opt.value;
+                {PRESET_COUNTS.map((count) => {
+                  const active = !isCustomLiveMax && maxPlayers === count;
                   return (
                     <button
-                      key={opt.label}
+                      key={count}
                       type="button"
-                      onClick={() => setMaxPlayers(opt.value)}
-                      className={`rounded-full px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+                      onClick={() => {
+                        setIsCustomLiveMax(false);
+                        setMaxPlayers(count);
+                      }}
+                      className={`rounded-full px-4 py-2 text-xs font-bold tabular-nums transition-all cursor-pointer ${
                         active
                           ? 'bg-[#059669] text-white shadow-xs'
                           : 'bg-gray-100 text-[#111817] hover:bg-gray-200/70'
                       }`}
                     >
-                      {opt.value === null ? 'Unlimited' : `${opt.label} Max`}
+                      {count} Players
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCustomLiveMax(true);
+                    if (maxPlayers === null || maxPlayers <= 6) {
+                      setMaxPlayers(7);
+                    }
+                  }}
+                  className={`rounded-full px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+                    isCustomLiveMax && maxPlayers !== null
+                      ? 'bg-[#059669] text-white shadow-xs'
+                      : 'bg-gray-100 text-[#111817] hover:bg-gray-200/70'
+                  }`}
+                >
+                  Custom (up to 12)
+                </button>
+
+                {isCustomLiveMax && maxPlayers !== null && (
+                  <div className="inline-flex items-center gap-1.5 rounded-full border border-gray-200 bg-white px-2.5 py-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMaxPlayers(Math.max(2, Math.min(12, maxPlayers - 1)))
+                      }
+                      className="h-6 w-6 rounded-full bg-gray-100 text-xs font-bold text-[#111817] hover:bg-gray-200 cursor-pointer"
+                      aria-label="Decrease max players"
+                    >
+                      −
+                    </button>
+                    <span className="w-6 text-center text-xs font-bold tabular-nums">
+                      {maxPlayers}
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setMaxPlayers(Math.max(2, Math.min(12, maxPlayers + 1)))
+                      }
+                      className="h-6 w-6 rounded-full bg-gray-100 text-xs font-bold text-[#111817] hover:bg-gray-200 cursor-pointer"
+                      aria-label="Increase max players"
+                    >
+                      +
+                    </button>
+                  </div>
+                )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setIsCustomLiveMax(false);
+                    setMaxPlayers(null);
+                  }}
+                  className={`rounded-full px-4 py-2 text-xs font-bold transition-all cursor-pointer ${
+                    maxPlayers === null
+                      ? 'bg-[#059669] text-white shadow-xs'
+                      : 'bg-gray-100 text-[#111817] hover:bg-gray-200/70'
+                  }`}
+                >
+                  Unlimited
+                </button>
               </div>
             </div>
 

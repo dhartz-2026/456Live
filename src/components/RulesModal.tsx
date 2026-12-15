@@ -39,7 +39,7 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
               4-5-6 Rules (Cee-Lo Banker Edition)
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Three dice · Unmatched rolls re-roll automatically until a valid hand lands.
+              Three dice · Unmatched rolls show No Point and let you throw again.
             </p>
           </div>
           <button
@@ -53,6 +53,16 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
         </div>
 
         <div className="mt-4 space-y-4 overflow-y-auto pr-1 text-sm text-[#111817]">
+          {/* Hand Hierarchy */}
+          <div className="bento-card p-4 border-emerald-200 bg-emerald-50/40">
+            <div className="text-xs font-extrabold uppercase tracking-wider text-emerald-800">
+              Hand Hierarchy (Highest to Lowest)
+            </div>
+            <p className="mt-1.5 text-xs font-bold text-[#111817] leading-relaxed">
+              4-5-6 (Trumps All / Auto-Sweep) &gt; Trips / All the Boys (6-6-6 down to 1-1-1, playable hand) &gt; Points (6 &gt; 5 &gt; 4 &gt; 3 &gt; 2) &gt; 1-2-3 or Point 1 (Instant Bust)
+            </p>
+          </div>
+
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-emerald-700">
               <Crown className="h-4 w-4" aria-hidden="true" />
@@ -60,16 +70,19 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                Before rolling, the Banker can tap <strong className="text-[#111817]">Pass the Bank</strong> to hand the crown to the next surviving player.
+                Before rolling, the Banker can tap <strong className="text-[#111817]">Pass Bank</strong> to hand the crown to the next surviving player.
               </li>
               <li>
-                <strong className="text-[#111817]">4-5-6, Trips (All the Boys), or Point 6:</strong> Banker sweeps the table and keeps the Bank.
+                <strong className="text-[#111817]">4-5-6 (Only Auto-Sweep):</strong> Immediately sweeps and wins the round against all Challengers and keeps the Bank.
               </li>
               <li>
-                <strong className="text-[#111817]">1-2-3 or Point 1 (Pair + 1):</strong> Banker busts, loses to all Challengers, and passes the crown.
+                <strong className="text-[#111817]">Trips / All the Boys (1-1-1 to 6-6-6):</strong> Triggers confetti and locks in as the Banker&apos;s <strong className="text-[#111817]">Target Hand</strong>—Challengers still roll for a chance to tie (matching Trips) or beat it (higher Trips or 4-5-6)!
               </li>
               <li>
-                <strong className="text-[#111817]">Point 2–5 (Pair + Odd Die):</strong> Sets the target Point for all Challengers to beat.
+                <strong className="text-[#111817]">Points 2–6 (Pair + Odd Die):</strong> Locks in the Target Point for Challengers to beat.
+              </li>
+              <li>
+                <strong className="text-[#111817]">1-2-3 or Point 1 (Pair + 1):</strong> Instant bust—Banker loses to all Challengers and passes the crown.
               </li>
             </ul>
           </div>
@@ -81,13 +94,16 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                Each surviving Challenger rolls in turn order: higher Point wins, lower loses, equal Point pushes.
+                <strong className="text-[#111817]">4-5-6:</strong> Beats any Banker hand (including 6-6-6 or Point 6) and claims the Banker seat.
               </li>
               <li>
-                <strong className="text-[#111817]">4-5-6 or Trips:</strong> Instant win + confetti celebration! The <strong className="text-[#111817]">first</strong> Challenger in turn order to roll 4-5-6 or Trips locks the <strong className="text-[#111817]">Next Banker</strong> crown.
+                <strong className="text-[#111817]">Trips vs. Banker&apos;s Trips:</strong> Higher Trips beats the Banker and claims the crown; exact matching Trips is a <strong className="text-[#111817]">Push (Tie)</strong> with no payout or takeover; lower Trips loses.
               </li>
               <li>
-                <strong className="text-[#111817]">1-2-3 or Pair + 1:</strong> Instant loss for that Challenger.
+                <strong className="text-[#111817]">Trips vs. Banker&apos;s Point (2–6):</strong> Any Trips beats a regular Point and claims the Banker seat.
+              </li>
+              <li>
+                <strong className="text-[#111817]">First-to-Roll Lock:</strong> The first Challenger in turn order to beat the Bank with 4-5-6 or Trips locks the <strong className="text-[#111817]">Next Banker</strong> crown for next round.
               </li>
             </ul>
           </div>
@@ -98,17 +114,17 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
               <span>Play for Fun vs. Play for Lives</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              In <strong className="text-[#111817]">Points Mode</strong>, winners earn +1 pt per defeated opponent. In <strong className="text-[#111817]">Lives Mode</strong>, losing a hand deducts 1 ❤️—reaching 0 ❤️ eliminates a player (and automatically passes the Bank if the Banker is eliminated) until 1 Match Champion remains.
+              In <strong className="text-[#111817]">Points Mode</strong>, winners earn +1 pt per defeated opponent. In <strong className="text-[#111817]">Lives Mode</strong>, losing a hand deducts 1 ❤️—reaching 0 ❤️ eliminates a player (and passes the Bank if the Banker is eliminated) until 1 Match Champion remains.
             </p>
           </div>
 
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-[#111817]">
               <ShieldAlert className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-              <span>Automatic Re-Rolls</span>
+              <span>No Point Re-Rolls</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              Any unmatched triplet (like 2-4-5) has no count and automatically re-rolls until a valid outcome lands.
+              Unmatched triplets (like 2-4-6) show <strong className="text-[#111817]">No Point — Roll Again!</strong> so you throw again until a valid hand lands.
             </p>
           </div>
         </div>

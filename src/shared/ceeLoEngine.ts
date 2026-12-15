@@ -84,6 +84,7 @@ export interface TableState {
   bankerId: string;
   bankerHasRolled: boolean;
   bankerPoint: number | null;
+  bankerTrips: number | null;
   turnQueue: string[]; // challenger IDs in turn order for current round
   activeTurnPlayerId: string | null;
   nextBankerLocked: boolean;
@@ -105,7 +106,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
   const sorted = [...dice].sort((a, b) => a - b) as DiceTriplet;
   const [a, b, c] = sorted;
 
-  // 4-5-6 automatic win + celebration
+  // 4-5-6: Trumps All (only automatic round-ending sweep for Banker)
   if (a === 4 && b === 5 && c === 6) {
     return {
       kind: '456',
@@ -119,7 +120,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
     };
   }
 
-  // Trips ("All the Boys") automatic win + celebration
+  // Trips ("All the Boys"): Top-tier playable hand (6-6-6 > ... > 1-1-1)
   if (a === b && b === c) {
     return {
       kind: 'trips',
@@ -128,7 +129,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
       label: `All the Boys (${a}-${a}-${a})`,
       shortLabel: `Trips ${a}s`,
       isCelebration: true,
-      isAutoWin: true,
+      isAutoWin: false,
       isAutoLoss: false,
     };
   }
@@ -147,7 +148,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
     };
   }
 
-  // Pair + odd die = Point
+  // Pair + odd die = Point (2..6 playable, 1 = instant bust)
   if (a === b && b !== c) {
     return {
       kind: 'point',
@@ -156,7 +157,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
       label: `Point ${c}`,
       shortLabel: `Pt ${c}`,
       isCelebration: false,
-      isAutoWin: c === 6,
+      isAutoWin: false,
       isAutoLoss: c === 1,
     };
   }
@@ -169,7 +170,7 @@ export function evaluateDice(dice: DiceTriplet): DiceOutcome {
       label: `Point ${a}`,
       shortLabel: `Pt ${a}`,
       isCelebration: false,
-      isAutoWin: a === 6,
+      isAutoWin: false,
       isAutoLoss: a === 1,
     };
   }
@@ -288,6 +289,7 @@ export function createInitialTableState(params: {
     bankerId,
     bankerHasRolled: false,
     bankerPoint: null,
+    bankerTrips: null,
     turnQueue,
     activeTurnPlayerId: bankerId,
     nextBankerLocked: false,
@@ -324,6 +326,7 @@ export function passBankAction(state: TableState): TableState {
     bankerId: nextBankerId,
     bankerHasRolled: false,
     bankerPoint: null,
+    bankerTrips: null,
     turnQueue: buildChallengerQueue(nextPlayers, nextBankerId),
     activeTurnPlayerId: nextBankerId,
     nextBankerLocked: false,
@@ -435,7 +438,7 @@ export function resolveActiveRoll(state: TableState): TableState {
   const activePlayer = state.players.find((p) => p.id === playerId);
   if (!activePlayer) return { ...state, activeRoll: null };
 
-  // UNMATCHED ROLL: Do NOT silently skip — keep turn on active player and show "No Point ([...]) — Roll Again!"
+  // UNMATCHED ROLL: keep turn on active player & show "No Point ([...]) — Roll Again!"
   if (outcome.kind === 'unmatched') {
     const updatedPlayers = state.players.map((p) =>
       p.id === playerId
@@ -489,11 +492,8 @@ export function resolveActiveRoll(state: TableState): TableState {
     );
     const challengerCount = survivingChallengers.length;
 
-    if (
-      outcome.kind === '456' ||
-      outcome.kind === 'trips' ||
-      (outcome.kind === 'point' && outcome.point === 6)
-    ) {
+    // 4-5-6 is the ONLY automatic round-ending sweep for the Banker
+    if (outcome.kind === '456') {
       const updatedPlayers = state.players.map((p) => {
         if (p.id === state.bankerId) {
           return {
@@ -522,8 +522,8 @@ export function resolveActiveRoll(state: TableState): TableState {
       });
 
       const summary = isLivesMode
-        ? `${activePlayer.name} rolled ${outcome.label} — every challenger loses 1 ❤️!`
-        : `${activePlayer.name} rolled ${outcome.label} and swept the table (+${challengerCount} pts). Bank stays!`;
+        ? `${activePlayer.name} rolled 4-5-6 and swept the table — every challenger loses 1 ❤️!`
+        : `${activePlayer.name} rolled 4-5-6 and swept the table (+${challengerCount} pts). Bank stays!`;
 
       const matchOver = checkForMatchChampion(
         state,
@@ -547,6 +547,7 @@ export function resolveActiveRoll(state: TableState): TableState {
       };
     }
 
+    // Banker hits 1-2-3 or Point 1 (Pair + 1) => instant bust & loses to all surviving Challengers
     if (
       outcome.kind === '123' ||
       (outcome.kind === 'point' && outcome.point === 1)
@@ -628,7 +629,35 @@ export function resolveActiveRoll(state: TableState): TableState {
       };
     }
 
-    // Banker sets Point 2, 3, 4, or 5
+    // Banker rolls Trips (1-1-1 to 6-6-6): celebratory confetti, lock Target Hand, pass turn to Challengers
+    if (outcome.kind === 'trips' && outcome.tripValue !== null) {
+      const queue = buildChallengerQueue(state.players, state.bankerId);
+      const updatedPlayers = state.players.map((p) =>
+        p.id === state.bankerId
+          ? {
+              ...p,
+              dice,
+              outcome,
+              roundResult: 'bank_set' as RoundResultStatus,
+            }
+          : p
+      );
+
+      return {
+        ...state,
+        players: updatedPlayers,
+        phase: 'challengers_roll',
+        bankerPoint: null,
+        bankerTrips: outcome.tripValue,
+        turnQueue: queue,
+        activeTurnPlayerId: queue[0] ?? null,
+        activeRoll: null,
+        lastUnmatchedNotice: null,
+        lastCelebration: nextCelebration,
+      };
+    }
+
+    // Banker sets Regular Point (2, 3, 4, 5, or 6) — playable hand
     const bankerPoint = outcome.point ?? 2;
     const queue = buildChallengerQueue(state.players, state.bankerId);
     const updatedPlayers = state.players.map((p) =>
@@ -647,6 +676,7 @@ export function resolveActiveRoll(state: TableState): TableState {
       players: updatedPlayers,
       phase: 'challengers_roll',
       bankerPoint,
+      bankerTrips: null,
       turnQueue: queue,
       activeTurnPlayerId: queue[0] ?? null,
       activeRoll: null,
@@ -655,8 +685,7 @@ export function resolveActiveRoll(state: TableState): TableState {
     };
   }
 
-  // STEP 2: CHALLENGERS ROLL AGAINST BANKER'S POINT
-  const bankerPoint = state.bankerPoint ?? 2;
+  // STEP 2: CHALLENGERS ROLL AGAINST BANKER'S HAND (Trips OR Regular Point 2-6)
   let challengerWon = false;
   let isPush = false;
   let claimedBank = false;
@@ -664,25 +693,58 @@ export function resolveActiveRoll(state: TableState): TableState {
   let nextBankerLocked = state.nextBankerLocked;
   let nextBankerId = state.nextBankerId;
 
-  if (outcome.kind === '456' || outcome.kind === 'trips') {
-    challengerWon = true;
-    if (!nextBankerLocked) {
-      nextBankerLocked = true;
-      nextBankerId = playerId;
-      claimedBank = true;
-    }
-  } else if (
-    outcome.kind === '123' ||
-    (outcome.kind === 'point' && outcome.point === 1)
-  ) {
-    challengerWon = false;
-  } else if (outcome.kind === 'point' && outcome.point !== null) {
-    if (outcome.point > bankerPoint) {
+  if (state.bankerTrips !== null) {
+    // Banker holds Trips (e.g. 3-3-3)
+    const bankerTrips = state.bankerTrips;
+    if (outcome.kind === '456') {
       challengerWon = true;
-    } else if (outcome.point < bankerPoint) {
-      challengerWon = false;
+      if (!nextBankerLocked) {
+        nextBankerLocked = true;
+        nextBankerId = playerId;
+        claimedBank = true;
+      }
+    } else if (outcome.kind === 'trips' && outcome.tripValue !== null) {
+      if (outcome.tripValue > bankerTrips) {
+        challengerWon = true;
+        if (!nextBankerLocked) {
+          nextBankerLocked = true;
+          nextBankerId = playerId;
+          claimedBank = true;
+        }
+      } else if (outcome.tripValue === bankerTrips) {
+        // Exact matching Trips => Push (Tie), no points/lives change & no Bank takeover
+        isPush = true;
+      } else {
+        // Lower Trips loses to Banker's Trips
+        challengerWon = false;
+      }
     } else {
-      isPush = true;
+      // Any Regular Point (6..2), Point 1, or 1-2-3 loses to Banker's Trips
+      challengerWon = false;
+    }
+  } else {
+    // Banker holds Regular Point (2..6)
+    const bankerPoint = state.bankerPoint ?? 2;
+    if (outcome.kind === '456' || outcome.kind === 'trips') {
+      challengerWon = true;
+      if (!nextBankerLocked) {
+        nextBankerLocked = true;
+        nextBankerId = playerId;
+        claimedBank = true;
+      }
+    } else if (
+      outcome.kind === '123' ||
+      (outcome.kind === 'point' && outcome.point === 1)
+    ) {
+      challengerWon = false;
+    } else if (outcome.kind === 'point' && outcome.point !== null) {
+      if (outcome.point > bankerPoint) {
+        challengerWon = true;
+      } else if (outcome.point < bankerPoint) {
+        challengerWon = false;
+      } else {
+        isPush = true;
+      }
     }
   }
 
@@ -862,6 +924,7 @@ export function startNextRoundState(state: TableState): TableState {
     bankerId: validBanker,
     bankerHasRolled: false,
     bankerPoint: null,
+    bankerTrips: null,
     turnQueue: buildChallengerQueue(resetPlayers, validBanker),
     activeTurnPlayerId: validBanker,
     nextBankerLocked: false,
@@ -898,6 +961,7 @@ export function resetMatchForRematch(state: TableState): TableState {
     bankerId: firstBankerId,
     bankerHasRolled: false,
     bankerPoint: null,
+    bankerTrips: null,
     turnQueue: buildChallengerQueue(restoredPlayers, firstBankerId),
     activeTurnPlayerId: firstBankerId,
     nextBankerLocked: false,
