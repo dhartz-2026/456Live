@@ -46,8 +46,7 @@ export function JoinRoomCard({
         <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-emerald-700">
           <Users className="h-3.5 w-3.5" aria-hidden="true" />
           <span>
-            Live Table · {playerCount}
-            {maxPlayers ? `/${maxPlayers}` : ''} seated ·{' '}
+            Live Table · {maxPlayers ? `${maxPlayers} seats max` : 'Unlimited seats'} ·{' '}
             {stakesMode === 'money' ? `💰 $${startingCash} Buy-In` : '🎲 Play for Fun'}
           </span>
         </span>

@@ -1,11 +1,13 @@
 import { BookOpen, Check, RotateCcw, Share2, Volume2, VolumeX } from 'lucide-react';
 import type { StakesMode } from '../shared/ceeLoEngine';
+import type { ConnectionStatus } from '../utils/p2pRoom';
 
 interface TopBarProps {
   statusLabel: string;
   stakesMode: StakesMode | null;
   startingCash: number;
   isLiveRoom: boolean;
+  connectionStatus?: ConnectionStatus | null;
   inGame: boolean;
   soundMuted: boolean;
   shareCopied: boolean;
@@ -20,6 +22,7 @@ export function TopBar({
   stakesMode,
   startingCash,
   isLiveRoom,
+  connectionStatus = null,
   inGame,
   soundMuted,
   shareCopied,
@@ -77,17 +80,22 @@ export function TopBar({
           />
         </div>
 
-        {/* Mobile compact status + stakes pill */}
+        {/* Mobile compact status + connection dot */}
         <div className="md:hidden flex items-center gap-1.5 min-w-0">
-          {stakesBadge && (
+          {isLiveRoom && connectionStatus && (
             <span
-              className={`inline-flex items-center rounded-full border px-2.5 py-1 text-[11px] font-bold whitespace-nowrap shrink-0 ${
-                stakesMode === 'money'
-                  ? 'bg-emerald-50 border-emerald-200 text-emerald-800'
-                  : 'bg-white border-gray-200 text-[#111817]'
-              }`}
+              className="inline-flex items-center gap-1 rounded-full bg-white border border-gray-200 px-2 py-1 text-[10px] font-bold text-[#111817] whitespace-nowrap shrink-0"
+              title={connectionStatus === 'connected' ? 'Peer-to-peer relay connected' : 'Connecting to peer-to-peer relay'}
             >
-              {stakesBadge}
+              <span
+                className={`h-2 w-2 rounded-full ${
+                  connectionStatus === 'connected'
+                    ? 'bg-[#10B981]'
+                    : 'bg-amber-400 animate-pulse'
+                }`}
+                aria-hidden="true"
+              />
+              <span>{connectionStatus === 'connected' ? 'Connected' : 'Connecting...'}</span>
             </span>
           )}
           <span className="inline-flex items-center rounded-full bg-white border border-gray-200 px-2.5 py-1 text-[11px] font-semibold text-[#111817] truncate max-w-[140px]">
@@ -96,7 +104,7 @@ export function TopBar({
         </div>
       </div>
 
-      {/* Center: Desktop Status & Stakes Pills */}
+      {/* Center: Desktop Status, Connection Dot & Stakes Pills */}
       <div className="hidden md:flex items-center justify-center gap-2">
         <span className="inline-flex items-center gap-2 rounded-full bg-white border border-gray-200 px-4 py-1.5 text-xs font-semibold text-[#111817] shadow-2xs whitespace-nowrap">
           <span
@@ -107,6 +115,22 @@ export function TopBar({
           />
           <span>{statusLabel}</span>
         </span>
+
+        {isLiveRoom && connectionStatus && (
+          <span className="inline-flex items-center gap-1.5 rounded-full bg-white border border-gray-200 px-3 py-1.5 text-xs font-semibold text-[#111817] shadow-2xs whitespace-nowrap">
+            <span
+              className={`h-2 w-2 rounded-full ${
+                connectionStatus === 'connected'
+                  ? 'bg-[#10B981]'
+                  : 'bg-amber-400 animate-pulse'
+              }`}
+              aria-hidden="true"
+            />
+            <span>
+              {connectionStatus === 'connected' ? 'Connected' : 'Connecting...'}
+            </span>
+          </span>
+        )}
 
         {stakesBadge && (
           <span

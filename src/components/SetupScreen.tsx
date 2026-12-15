@@ -14,7 +14,7 @@ interface SetupScreenProps {
     maxPlayers: number | null,
     stakesMode: StakesMode,
     startingCash: number
-  ) => Promise<void>;
+  ) => void;
   onJoinRoomCode: (code: string) => void;
   isCreatingRoom: boolean;
   setupError: string | null;
@@ -65,9 +65,9 @@ export function SetupScreen({
     onStartLocalGame(activeNames, stakesMode, startingCash);
   };
 
-  const handleCreateLive = async (e: React.FormEvent) => {
+  const handleCreateLive = (e: React.FormEvent) => {
     e.preventDefault();
-    await onCreateLiveRoom(
+    onCreateLiveRoom(
       hostName.trim() || 'Host',
       maxPlayers,
       stakesMode,
@@ -482,7 +482,7 @@ export function SetupScreen({
 
             <div className="pt-2 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
               <p className="text-xs text-[#6B7280]">
-                Generates a live <span className="font-mono-tabular">/room/[code]</span> link · 15s shot clock keeps turns moving.
+                Generates an instant <span className="font-mono-tabular">?room=[code]</span> live link · Serverless WebRTC sync.
               </p>
               <button
                 type="submit"
