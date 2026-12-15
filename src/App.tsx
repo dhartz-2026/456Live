@@ -134,6 +134,7 @@ export default function App() {
   const [connectionStatus, setConnectionStatus] =
     useState<ConnectionStatus | null>(null);
 
+  const [isCreatingRoom, setIsCreatingRoom] = useState(false);
   const [isJoiningRoom, setIsJoiningRoom] = useState(false);
   const [roomError, setRoomError] = useState<string | null>(null);
   const [rerollCooldownActive, setRerollCooldownActive] = useState(false);
@@ -993,49 +994,67 @@ export default function App() {
       startingCash: number
     ) => {
       soundEngine.playUiClick();
-      const code = generateSixCharRoomCode();
-      const clampedCash = clampStartingCash(startingCash);
-
-      const params = new URLSearchParams();
-      params.set('room', code);
-      params.set('stakes', stakesMode);
-      if (stakesMode === 'money') {
-        params.set('cash', String(clampedCash));
-      }
-      params.set('max', maxPlayers === null ? 'unlimited' : String(maxPlayers));
-
-      window.history.pushState({}, '', `?${params.toString()}`);
-
-      const initial = createInitialTableState({
-        roomCode: code,
-        mode: 'live',
-        stakesMode,
-        startingCash: clampedCash,
-        maxPlayers,
-        playerNames: [hostName],
-        playerIds: [clientIdRef.current],
-      });
-
-      sessionStorage.setItem(`456live_nick_${code}`, hostName);
-      sessionStorage.setItem(`456live_host_${code}`, '1');
-      sessionStorage.setItem(
-        `456live_host_state_${code}`,
-        JSON.stringify(initial)
-      );
-
-      lastCelebrationIdRef.current = null;
-      lastChampionRoundRef.current = null;
-      lastRollSoundIdRef.current = null;
-      lastUnmatchedIdRef.current = null;
-      prevChatCountRef.current = 0;
-
-      liveTableRef.current = initial;
-      setPendingRoom(null);
+      setIsCreatingRoom(true);
       setRoomError(null);
-      setTable(initial);
 
-      // Connect serverless P2P WebRTC in the background without blocking UI
-      openP2PRoom(code, hostName, true);
+      try {
+        const code = generateSixCharRoomCode();
+        const clampedCash = clampStartingCash(startingCash);
+
+        const params = new URLSearchParams();
+        params.set('room', code);
+        params.set('stakes', stakesMode);
+        if (stakesMode === 'money') {
+          params.set('cash', String(clampedCash));
+        }
+        params.set('max', maxPlayers === null ? 'unlimited' : String(maxPlayers));
+
+        window.history.pushState({}, '', `?${params.toString()}`);
+
+        const initial = createInitialTableState({
+          roomCode: code,
+          mode: 'live',
+          stakesMode,
+          startingCash: clampedCash,
+          maxPlayers,
+          playerNames: [hostName],
+          playerIds: [clientIdRef.current],
+        });
+
+        sessionStorage.setItem(`456live_nick_${code}`, hostName);
+        sessionStorage.setItem(`456live_host_${code}`, '1');
+        sessionStorage.setItem(
+          `456live_host_state_${code}`,
+          JSON.stringify(initial)
+        );
+
+        lastCelebrationIdRef.current = null;
+        lastChampionRoundRef.current = null;
+        lastRollSoundIdRef.current = null;
+        lastUnmatchedIdRef.current = null;
+        prevChatCountRef.current = 0;
+
+        liveTableRef.current = initial;
+
+        // Connect serverless P2P WebRTC in the background without blocking UI
+        openP2PRoom(code, hostName, true);
+
+        setPendingRoom(null);
+        setRoomError(null);
+        setTable(initial);
+      } catch (error: unknown) {
+        liveTableRef.current = null;
+        setTable(null);
+        const message =
+          error instanceof Error && error.message
+            ? error.message
+            : typeof error === 'string' && error
+              ? error
+              : 'Unknown error creating live room.';
+        setRoomError(message);
+      } finally {
+        setIsCreatingRoom(false);
+      }
     },
     [openP2PRoom]
   );
@@ -1514,8 +1533,8 @@ export default function App() {
             onStartLocalGame={handleStartLocalGame}
             onCreateLiveRoom={handleCreateLiveRoom}
             onJoinRoomCode={handleJoinRoomCode}
-            isCreatingRoom={false}
-            setupError={null}
+            isCreatingRoom={isCreatingRoom}
+            setupError={roomError}
           />
         )}
       </main>
