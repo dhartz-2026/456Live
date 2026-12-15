@@ -5,21 +5,32 @@ import { JoinRoomCard } from './components/JoinRoomCard';
 import { MatchChampionModal } from './components/MatchChampionModal';
 import { RulesModal } from './components/RulesModal';
 import { SetupScreen } from './components/SetupScreen';
+import { TableChatSidebar } from './components/TableChatSidebar';
 import { TopBar } from './components/TopBar';
 import {
+  appendChatMessageToState,
+  createGiftExchange,
   createInitialTableState,
+  createPlayerChatMessage,
   getSurvivingPlayers,
+  handleBankTimeoutAction,
+  lockBankPotAction,
   markRollStarted,
   passBankAction,
+  placeChallengerBetAction,
   prepareRollEvent,
   resetMatchForRematch,
   resolveActiveRoll,
-  setBankPotAction,
+  sitOutRoundAction,
   skipChallengerTurnAction,
   startNextRoundState,
-  unlockBankPotAction,
 } from './shared/ceeLoEngine';
-import type { StakesMode, TableState } from './shared/ceeLoEngine';
+import type {
+  ActiveGiftEvent,
+  GiftId,
+  StakesMode,
+  TableState,
+} from './shared/ceeLoEngine';
 import { fireConfettiBurst } from './utils/confetti';
 import { soundEngine } from './utils/soundEngine';
 
@@ -49,6 +60,7 @@ export default function App() {
   const lastUnmatchedIdRef = useRef<string | null>(null);
   const rerollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const prevChatCountRef = useRef<number>(0);
 
   const [table, setTable] = useState<TableState | null>(null);
   const [pendingRoomCode, setPendingRoomCode] = useState<string | null>(
@@ -70,6 +82,9 @@ export default function App() {
   const [draftBankPot, setDraftBankPot] = useState<number>(10);
   const [challengerBet, setChallengerBet] = useState<number>(10);
   const [turnSecondsLeft, setTurnSecondsLeft] = useState<number | null>(null);
+  const [activeGifts, setActiveGifts] = useState<ActiveGiftEvent[]>([]);
+  const [mobileChatOpen, setMobileChatOpen] = useState(false);
+  const [unreadChatCount, setUnreadChatCount] = useState(0);
 
   const [rulesOpen, setRulesOpen] = useState(false);
   const [soundMuted, setSoundMuted] = useState<boolean>(() => {
@@ -97,49 +112,105 @@ export default function App() {
     }, 1650);
   }, []);
 
-  // Sync default Bank Pot draft when entering a new banker_roll phase in Money Mode
+  const triggerGiftOverlay = useCallback((gift: ActiveGiftEvent) => {
+    soundEngine.playUiClick();
+    setActiveGifts((prev) => [...prev.slice(-8), gift]);
+    setTimeout(() => {
+      setActiveGifts((prev) => prev.filter((g) => g.id !== gift.id));
+    }, 2500);
+  }, []);
+
+  // Track unread chat messages for mobile pill counter
+  useEffect(() => {
+    if (!table) {
+      prevChatCountRef.current = 0;
+      setUnreadChatCount(0);
+      setMobileChatOpen(false);
+      return;
+    }
+
+    const total = table.chatMessages.length;
+    if (mobileChatOpen) {
+      prevChatCountRef.current = total;
+      setUnreadChatCount(0);
+      return;
+    }
+
+    if (prevChatCountRef.current === 0 && total > 0) {
+      // Initial table load: mark initial welcome message as read
+      prevChatCountRef.current = total;
+      return;
+    }
+
+    if (total > prevChatCountRef.current) {
+      const added = total - prevChatCountRef.current;
+      prevChatCountRef.current = total;
+      setUnreadChatCount((c) => c + added);
+    }
+  }, [table?.chatMessages.length, table, mobileChatOpen]);
+
+  // Sync default Bank Pot draft when entering PHASE_1_SET_BANK
   useEffect(() => {
     if (!table || table.stakesMode !== 'money') return;
-    if (table.phase !== 'banker_roll' || table.bankerHasRolled) return;
+    if (table.phase !== 'PHASE_1_SET_BANK') return;
     const banker = table.players.find((p) => p.id === table.bankerId);
     if (!banker) return;
     const totalWealth = banker.cash + table.bankPot;
     if (table.bankPot > 0) {
       setDraftBankPot(table.bankPot);
     } else if (totalWealth > 0) {
-      setDraftBankPot(Math.max(1, Math.min(totalWealth, Math.max(5, Math.floor(totalWealth / 2)))));
+      setDraftBankPot(
+        Math.max(1, Math.min(totalWealth, Math.max(5, Math.floor(totalWealth / 2))))
+      );
     }
   }, [
     table?.roundNumber,
     table?.phase,
     table?.bankerId,
-    table?.bankerHasRolled,
     table?.stakesMode,
   ]);
 
-  // Sync default Challenger Bet when turn moves to a new Challenger in Money Mode
+  // Sync default Challenger Bet when turn moves to a new Challenger in PHASE_2_CLOCKWISE_BETTING
   useEffect(() => {
     if (!table || table.stakesMode !== 'money') return;
-    if (table.phase !== 'challengers_roll' || !table.activeTurnPlayerId) return;
+    if (table.phase !== 'PHASE_2_CLOCKWISE_BETTING' || !table.activeTurnPlayerId) return;
     const active = table.players.find((p) => p.id === table.activeTurnPlayerId);
     if (!active) return;
-    const maxBet = Math.max(1, Math.min(active.cash, table.bankPot));
+    const maxBet = Math.max(
+      1,
+      Math.min(active.cash, table.uncoveredBankRemaining)
+    );
     setChallengerBet(Math.min(maxBet, 10));
   }, [
     table?.roundNumber,
     table?.phase,
     table?.activeTurnPlayerId,
+    table?.uncoveredBankRemaining,
     table?.stakesMode,
   ]);
 
-  // 15-second Challenger Shot Clock countdown (and automatic skip in 1-Screen local mode)
+  // Unified Phase Countdown Timer:
+  // - PHASE_1_SET_BANK: 60s auto-pass safeguard
+  // - PHASE_2_CLOCKWISE_BETTING: 15s bet timer (auto Sit Out)
+  // - PHASE_3_ROLLING (Challengers): 15s shot clock (auto pass)
   useEffect(() => {
-    if (
-      !table ||
-      table.phase !== 'challengers_roll' ||
-      !table.turnExpiresAt ||
-      table.activeRoll
-    ) {
+    if (!table || !table.turnExpiresAt || table.activeRoll) {
+      setTurnSecondsLeft(null);
+      return;
+    }
+
+    const isPhase1 =
+      table.phase === 'PHASE_1_SET_BANK' && table.stakesMode === 'money';
+    const isPhase2 =
+      table.phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+      table.stakesMode === 'money' &&
+      Boolean(table.activeTurnPlayerId);
+    const isPhase3Challenger =
+      table.phase === 'PHASE_3_ROLLING' &&
+      table.bankerHasRolled &&
+      Boolean(table.activeTurnPlayerId);
+
+    if (!isPhase1 && !isPhase2 && !isPhase3Challenger) {
       setTurnSecondsLeft(null);
       return;
     }
@@ -149,18 +220,25 @@ export default function App() {
       const remainingMs = expiresAt - Date.now();
       const secs = Math.max(0, Math.ceil(remainingMs / 1000));
       setTurnSecondsLeft(secs);
+
       if (remainingMs <= 0 && table.mode === 'local') {
         soundEngine.playUiClick();
         setTable((prev) => {
-          if (
-            !prev ||
-            prev.mode !== 'local' ||
-            prev.phase !== 'challengers_roll' ||
-            prev.activeRoll
-          ) {
-            return prev;
+          if (!prev || prev.mode !== 'local' || prev.activeRoll) return prev;
+          if (prev.phase === 'PHASE_1_SET_BANK' && prev.stakesMode === 'money') {
+            return handleBankTimeoutAction(prev, 'timeout');
           }
-          return skipChallengerTurnAction(prev);
+          if (
+            prev.phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+            prev.stakesMode === 'money' &&
+            prev.activeTurnPlayerId
+          ) {
+            return sitOutRoundAction(prev, prev.activeTurnPlayerId, true);
+          }
+          if (prev.phase === 'PHASE_3_ROLLING' && prev.bankerHasRolled) {
+            return skipChallengerTurnAction(prev);
+          }
+          return prev;
         });
       }
     };
@@ -170,7 +248,10 @@ export default function App() {
     return () => clearInterval(interval);
   }, [
     table?.mode,
+    table?.stakesMode,
     table?.phase,
+    table?.bankerId,
+    table?.bankerHasRolled,
     table?.turnExpiresAt,
     table?.activeRoll,
     table?.activeTurnPlayerId,
@@ -212,7 +293,7 @@ export default function App() {
         confettiCleanupRef.current?.();
         confettiCleanupRef.current = fireConfettiBurst();
       }
-    } else if (table?.phase === 'banker_roll' && table.roundNumber === 1) {
+    } else if (table?.roundNumber === 1 && !table?.matchWinnerId) {
       lastChampionRoundRef.current = null;
     }
   }, [table?.phase, table?.matchWinnerId, table?.roundNumber, table?.roomCode]);
@@ -267,6 +348,11 @@ export default function App() {
           const nextState = data.state as TableState;
           setTable(nextState);
           setPendingRoomCode(null);
+        } else if (data.type === 'GIFT_SENT') {
+          const gift = data.gift as ActiveGiftEvent;
+          if (gift?.id) {
+            triggerGiftOverlay(gift);
+          }
         } else if (data.type === 'REACTION') {
           const r = data.reaction as { emoji: string; playerName: string };
           if (r?.emoji) {
@@ -287,7 +373,7 @@ export default function App() {
         }
       };
     },
-    [spawnFloatingReaction]
+    [spawnFloatingReaction, triggerGiftOverlay]
   );
 
   useEffect(() => {
@@ -361,6 +447,7 @@ export default function App() {
       lastChampionRoundRef.current = null;
       lastRollSoundIdRef.current = null;
       lastUnmatchedIdRef.current = null;
+      prevChatCountRef.current = 0;
       const initial = createInitialTableState({
         roomCode: null,
         mode: 'local',
@@ -406,6 +493,7 @@ export default function App() {
         lastChampionRoundRef.current = null;
         lastRollSoundIdRef.current = null;
         lastUnmatchedIdRef.current = null;
+        prevChatCountRef.current = 0;
         setTable(data.state);
         connectWebSocket(code, hostName);
       } catch (err) {
@@ -455,6 +543,8 @@ export default function App() {
     setRoomError(null);
     setSetupError(null);
     setRerollCooldownActive(false);
+    setMobileChatOpen(false);
+    setUnreadChatCount(0);
   }, []);
 
   const handleShareLink = useCallback(() => {
@@ -471,22 +561,43 @@ export default function App() {
       if (!table) return;
       soundEngine.playUiClick();
       if (table.mode === 'live') {
-        wsRef.current?.send(JSON.stringify({ type: 'SET_BANK_POT', amount }));
+        wsRef.current?.send(JSON.stringify({ type: 'LOCK_BANK_POT', amount }));
         return;
       }
-      setTable((prev) => (prev ? setBankPotAction(prev, amount) : prev));
+      setTable((prev) => (prev ? lockBankPotAction(prev, amount) : prev));
     },
     [table]
   );
 
-  const handleUnlockBankPot = useCallback(() => {
-    if (!table) return;
+  const handlePlaceBet = useCallback(
+    (amount: number) => {
+      if (!table || table.phase !== 'PHASE_2_CLOCKWISE_BETTING') return;
+      soundEngine.playUiClick();
+      if (table.mode === 'live') {
+        wsRef.current?.send(JSON.stringify({ type: 'PLACE_BET', amount }));
+        return;
+      }
+      const activeId = table.activeTurnPlayerId;
+      if (!activeId) return;
+      setTable((prev) =>
+        prev ? placeChallengerBetAction(prev, activeId, amount) : prev
+      );
+    },
+    [table]
+  );
+
+  const handleSitOut = useCallback(() => {
+    if (!table || table.phase !== 'PHASE_2_CLOCKWISE_BETTING') return;
     soundEngine.playUiClick();
     if (table.mode === 'live') {
-      wsRef.current?.send(JSON.stringify({ type: 'UNLOCK_BANK_POT' }));
+      wsRef.current?.send(JSON.stringify({ type: 'SIT_OUT' }));
       return;
     }
-    setTable((prev) => (prev ? unlockBankPotAction(prev) : prev));
+    const activeId = table.activeTurnPlayerId;
+    if (!activeId) return;
+    setTable((prev) =>
+      prev ? sitOutRoundAction(prev, activeId, false) : prev
+    );
   }, [table]);
 
   const handleRoll = useCallback(() => {
@@ -494,51 +605,25 @@ export default function App() {
       !table ||
       table.activeRoll ||
       rerollCooldownActive ||
-      table.phase === 'round_summary' ||
-      table.phase === 'match_over'
+      table.phase !== 'PHASE_3_ROLLING'
     ) {
       return;
     }
-
-    if (
-      table.stakesMode === 'money' &&
-      table.phase === 'banker_roll' &&
-      !table.bankPotLocked
-    ) {
-      return;
-    }
-
-    const activePlayer = table.players.find(
-      (p) => p.id === table.activeTurnPlayerId
-    );
-    const betAmount =
-      table.stakesMode === 'money' &&
-      table.phase === 'challengers_roll' &&
-      activePlayer
-        ? Math.max(
-            1,
-            Math.min(
-              Math.max(1, Math.min(activePlayer.cash, table.bankPot)),
-              Math.round(challengerBet || 1)
-            )
-          )
-        : undefined;
 
     if (table.mode === 'live') {
       if (table.activeTurnPlayerId !== clientIdRef.current) return;
-      wsRef.current?.send(JSON.stringify({ type: 'ROLL_DICE', betAmount }));
+      wsRef.current?.send(JSON.stringify({ type: 'ROLL_DICE' }));
       return;
     }
 
     const activeId = table.activeTurnPlayerId;
     if (!activeId) return;
-    const rollEvent = prepareRollEvent(table, activeId, betAmount);
+    const rollEvent = prepareRollEvent(table, activeId);
     if (!rollEvent) return;
 
     setTable(markRollStarted(table, rollEvent));
-  }, [table, rerollCooldownActive, challengerBet]);
+  }, [table, rerollCooldownActive]);
 
-  // Called by CircularDicePitCanvas the moment all 3 dice naturally decelerate to speed < 0.15
   const handlePhysicsSettled = useCallback((rollId: string) => {
     setTable((prev) => {
       if (!prev || prev.mode !== 'local') return prev;
@@ -559,7 +644,7 @@ export default function App() {
       wsRef.current?.send(JSON.stringify({ type: 'PASS_BANK' }));
       return;
     }
-    setTable((prev) => (prev ? passBankAction(prev) : prev));
+    setTable((prev) => (prev ? passBankAction(prev, 'manual') : prev));
   }, [table]);
 
   const handleNextRound = useCallback(() => {
@@ -591,6 +676,56 @@ export default function App() {
     wsRef.current?.send(JSON.stringify({ type: 'REACTION', emoji }));
   }, []);
 
+  const handleSendChat = useCallback(
+    (senderId: string, text: string) => {
+      if (!table || !text.trim()) return;
+      soundEngine.playUiClick();
+      if (table.mode === 'live') {
+        wsRef.current?.send(JSON.stringify({ type: 'SEND_CHAT', text }));
+        return;
+      }
+      const sender = table.players.find((p) => p.id === senderId);
+      if (!sender) return;
+      const msg = createPlayerChatMessage({
+        senderId: sender.id,
+        senderName: sender.name,
+        senderIsBanker: sender.id === table.bankerId && !sender.eliminated,
+        text,
+      });
+      setTable((prev) => (prev ? appendChatMessageToState(prev, msg) : prev));
+    },
+    [table]
+  );
+
+  const handleSendGift = useCallback(
+    (senderId: string, targetId: string, giftId: GiftId) => {
+      if (!table) return;
+      if (table.mode === 'live') {
+        wsRef.current?.send(
+          JSON.stringify({ type: 'SEND_GIFT', targetId, giftId })
+        );
+        return;
+      }
+      const sender = table.players.find((p) => p.id === senderId);
+      const target = table.players.find((p) => p.id === targetId);
+      if (!sender || !target) return;
+      const exchange = createGiftExchange({
+        senderId: sender.id,
+        senderName: sender.name,
+        senderIsBanker: sender.id === table.bankerId && !sender.eliminated,
+        targetId: target.id,
+        targetName: target.name,
+        giftId,
+      });
+      if (!exchange) return;
+      triggerGiftOverlay(exchange.giftEvent);
+      setTable((prev) =>
+        prev ? appendChatMessageToState(prev, exchange.chatMessage) : prev
+      );
+    },
+    [table, triggerGiftOverlay]
+  );
+
   const isLiveRoom = Boolean(table?.mode === 'live');
   const statusLabel = table
     ? table.mode === 'live'
@@ -618,36 +753,47 @@ export default function App() {
   );
 
   const maxChallengerBet =
-    activePlayer && table ? Math.min(activePlayer.cash, table.bankPot) : 1;
+    activePlayer && table
+      ? Math.max(1, Math.min(activePlayer.cash, table.uncoveredBankRemaining))
+      : 1;
   const clampedChallengerBet = Math.max(
     1,
-    Math.min(Math.max(1, maxChallengerBet), Math.round(challengerBet || 1))
-  );
-
-  const needsBankPotLock = Boolean(
-    table &&
-      table.stakesMode === 'money' &&
-      table.phase === 'banker_roll' &&
-      !table.bankerHasRolled &&
-      !table.bankPotLocked &&
-      survivingCount >= 2
+    Math.min(maxChallengerBet, Math.round(challengerBet || 1))
   );
 
   const canLockBankPot = Boolean(
-    needsBankPotLock &&
-      (table?.mode === 'local' || table?.bankerId === clientIdRef.current)
+    table &&
+      table.stakesMode === 'money' &&
+      table.phase === 'PHASE_1_SET_BANK' &&
+      survivingCount >= 2 &&
+      (table.mode === 'local' || table.bankerId === clientIdRef.current)
+  );
+
+  const canPlaceBet = Boolean(
+    table &&
+      table.stakesMode === 'money' &&
+      table.phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+      activePlayer &&
+      activePlayer.cash > 0 &&
+      table.uncoveredBankRemaining > 0 &&
+      (table.mode === 'local' || table.activeTurnPlayerId === clientIdRef.current)
+  );
+
+  const canSitOut = Boolean(
+    table &&
+      table.stakesMode === 'money' &&
+      table.phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+      (table.mode === 'local' || table.activeTurnPlayerId === clientIdRef.current)
   );
 
   const canRollNow = Boolean(
     table &&
       !table.activeRoll &&
-      !needsBankPotLock &&
-      table.phase !== 'round_summary' &&
-      table.phase !== 'match_over' &&
+      table.phase === 'PHASE_3_ROLLING' &&
       survivingCount >= 2 &&
       (table.stakesMode !== 'money' ||
-        table.phase === 'banker_roll' ||
-        (activePlayer && activePlayer.cash > 0 && table.bankPot > 0)) &&
+        (table.activeTurnPlayerId === table.bankerId && !table.bankerHasRolled) ||
+        (activePlayer && activePlayer.currentBet > 0)) &&
       (table.mode === 'local' || table.activeTurnPlayerId === clientIdRef.current)
   );
 
@@ -657,22 +803,22 @@ export default function App() {
   );
 
   const activeBetLabel =
-    table && table.stakesMode === 'money'
-      ? table.phase === 'banker_roll' && table.bankPotLocked
+    table && table.stakesMode === 'money' && table.phase === 'PHASE_3_ROLLING'
+      ? table.activeTurnPlayerId === table.bankerId && !table.bankerHasRolled
         ? `$${table.bankPot} Pot`
-        : table.phase === 'challengers_roll'
-        ? isReroll && activePlayer?.currentBet
-          ? `$${activePlayer.currentBet}`
-          : `$${clampedChallengerBet}`
+        : activePlayer && activePlayer.currentBet > 0
+        ? `$${activePlayer.currentBet}`
         : null
       : null;
 
   const canPassBankNow = Boolean(
     table &&
       !table.activeRoll &&
-      table.phase === 'banker_roll' &&
-      !table.bankerHasRolled &&
       survivingCount >= 2 &&
+      ((table.stakesMode === 'money' && table.phase === 'PHASE_1_SET_BANK') ||
+        (table.stakesMode === 'fun' &&
+          table.phase === 'PHASE_3_ROLLING' &&
+          !table.bankerHasRolled)) &&
       (table.mode === 'local' || table.bankerId === clientIdRef.current)
   );
   const canNextRound = Boolean(table && table.phase === 'round_summary');
@@ -737,15 +883,19 @@ export default function App() {
             draftBankPot={clampedDraftBankPot}
             onDraftBankPotChange={setDraftBankPot}
             onLockBankPot={handleLockBankPot}
-            onUnlockBankPot={handleUnlockBankPot}
             challengerBet={clampedChallengerBet}
             onChallengerBetChange={setChallengerBet}
+            onPlaceBet={handlePlaceBet}
+            onSitOut={handleSitOut}
             turnSecondsLeft={turnSecondsLeft}
+            activeGifts={activeGifts}
             onRoll={handleRoll}
             onPassBank={handlePassBank}
             onNextRound={handleNextRound}
             onShareLink={handleShareLink}
             onPhysicsSettled={handlePhysicsSettled}
+            onSendChat={handleSendChat}
+            onSendGift={handleSendGift}
           />
         ) : pendingRoomCode ? (
           <JoinRoomCard
@@ -770,27 +920,64 @@ export default function App() {
         )}
       </main>
 
+      {/* Mobile Frosted-Glass Slide-Up Chat & Gifts Sheet */}
+      {table && mobileChatOpen && (
+        <div
+          className="lg:hidden fixed inset-0 z-50 flex items-end bg-gray-900/35 backdrop-blur-xs"
+          onClick={() => setMobileChatOpen(false)}
+        >
+          <div
+            className="glass-modal w-full rounded-t-3xl p-4 pb-6 max-h-[80vh] flex flex-col shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <TableChatSidebar
+              messages={table.chatMessages}
+              players={table.players}
+              bankerId={table.bankerId}
+              activeTurnPlayerId={table.activeTurnPlayerId}
+              localClientId={table.mode === 'live' ? clientIdRef.current : null}
+              isLiveMode={table.mode === 'live'}
+              variant="mobile"
+              onCloseMobile={() => setMobileChatOpen(false)}
+              onSendMessage={handleSendChat}
+              onSendGift={handleSendGift}
+            />
+          </div>
+        </div>
+      )}
+
       {/* Floating Mobile-Friendly Action Dock when inside a table */}
       {table && table.phase !== 'match_over' && (
         <ActionDock
+          phase={table.phase}
           isLiveMode={isLiveRoom}
           canRoll={canRollNow}
           isReroll={isReroll}
           rerollCooldownActive={rerollCooldownActive}
-          needsBankPotLock={needsBankPotLock}
-          draftBankPot={clampedDraftBankPot}
           canLockBankPot={canLockBankPot}
+          draftBankPot={clampedDraftBankPot}
+          canPlaceBet={canPlaceBet}
+          challengerBet={clampedChallengerBet}
+          canSitOut={canSitOut}
           activeBetLabel={activeBetLabel}
           canPassBank={canPassBankNow}
           canNextRound={canNextRound}
           isRolling={isRolling}
           activeTurnName={activeTurnName}
           turnSecondsLeft={turnSecondsLeft}
+          unreadChatCount={unreadChatCount}
           onRoll={handleRoll}
           onLockBankPot={() => handleLockBankPot(clampedDraftBankPot)}
+          onPlaceBet={() => handlePlaceBet(clampedChallengerBet)}
+          onSitOut={handleSitOut}
           onPassBank={handlePassBank}
           onNextRound={handleNextRound}
           onSendReaction={handleSendReaction}
+          onOpenMobileChat={() => {
+            soundEngine.playUiClick();
+            setMobileChatOpen(true);
+            setUnreadChatCount(0);
+          }}
         />
       )}
 

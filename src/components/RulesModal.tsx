@@ -39,7 +39,7 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
               4-5-6 Rules (Cee-Lo Banker Edition)
             </h2>
             <p className="text-xs text-[#6B7280] mt-0.5">
-              Three dice · Unmatched rolls show No Point and let you throw again.
+              Strict 3-Phase Clockwise Betting · Unmatched rolls let you throw again.
             </p>
           </div>
           <button
@@ -66,23 +66,17 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-emerald-700">
               <Crown className="h-4 w-4" aria-hidden="true" />
-              <span>Step 1 — Bank Pot &amp; Banker Roll</span>
+              <span>Phase 1 &amp; 2 — Bank Pot &amp; Clockwise Betting</span>
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                In <strong className="text-[#111817]">Play for Money</strong>, the Banker locks how much of their cash goes into <strong className="text-[#111817]">The Bank Pot</strong> before rolling—holding some cash in <strong className="text-[#111817]">Reserve</strong> keeps them in the game if the pot gets wiped out!
+                <strong className="text-[#111817]">Phase 1 (60s Timer):</strong> In Play for Money, the Banker puts $1 up to their total cash into <strong className="text-[#111817]">The Bank Pot</strong> (or taps Pass the Bank). If 60s expires—or they disconnect for 8s—the Bank passes clockwise automatically.
               </li>
               <li>
-                Before rolling, the Banker can tap <strong className="text-[#111817]">Pass Bank</strong> (returning any pot to their cash) to hand the crown to the next player.
+                <strong className="text-[#111817]">Phase 2 (15s Clockwise Betting):</strong> Before any dice roll, each Challenger bets clockwise from $1 up to the <strong className="text-[#111817]">Uncovered Bank Left</strong> (or chooses Sit Out Round).
               </li>
               <li>
-                <strong className="text-[#111817]">4-5-6 (Only Auto-Sweep):</strong> Immediately sweeps the table and keeps the Bank.
-              </li>
-              <li>
-                <strong className="text-[#111817]">Trips / All the Boys (1-1-1 to 6-6-6):</strong> Locks in as the Banker&apos;s <strong className="text-[#111817]">Target Hand</strong>—Challengers still roll to tie or beat it with higher Trips or 4-5-6!
-              </li>
-              <li>
-                <strong className="text-[#111817]">1-2-3 or Point 1:</strong> Instant bust—the entire Bank Pot pays out to the Challengers and the crown passes.
+                <strong className="text-[#111817]">Bank Is Tapped Cutoff:</strong> Once Uncovered Bank Left hits $0, remaining Challengers wait this round and Phase 3 Rolling starts immediately!
               </li>
             </ul>
           </div>
@@ -90,14 +84,17 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-[#111817]">
               <Flame className="h-4 w-4 text-amber-500" aria-hidden="true" />
-              <span>Step 2 — Challengers, Bets &amp; Takeovers</span>
+              <span>Phase 3 — Rolling &amp; Banker Crown Rules</span>
             </div>
             <ul className="mt-2 space-y-1.5 text-xs text-[#6B7280] leading-relaxed">
               <li>
-                Each Challenger bets against the live money remaining in <strong className="text-[#111817]">The Bank Pot</strong>. If Challengers drain the pot to $0, the round ends and the Bank passes!
+                <strong className="text-[#111817]">Banker 4-5-6:</strong> Sweeps all active Challenger bets into the Bank Pot.
               </li>
               <li>
-                <strong className="text-[#111817]">4-5-6 or Higher Trips:</strong> Beats the Banker and claims the Banker seat (first-to-roll lock rule applies). Matching Trips or matching Points is a <strong className="text-[#111817]">Push</strong>.
+                <strong className="text-[#111817]">Banker 1-2-3 or Point 1:</strong> Pays every betting Challenger their bet out of the Bank Pot, while unbet money stays in the Bank! The Banker <strong className="text-[#111817]">keeps the crown</strong> as long as they still have money in the pot or personal reserve.
+              </li>
+              <li>
+                <strong className="text-[#111817]">When the Crown Passes:</strong> The Banker only loses the crown automatically if a Challenger beats them with <strong className="text-[#111817]">4-5-6 or Trips</strong>, or if the Banker hits <strong className="text-[#111817]">$0 total money</strong>.
               </li>
             </ul>
           </div>
@@ -105,10 +102,10 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-amber-700">
               <Clock className="h-4 w-4 text-amber-600" aria-hidden="true" />
-              <span>15-Second Shot Clock (Pace of Play)</span>
+              <span>Timers &amp; No Point Re-Rolls</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              Each Challenger has <strong className="text-[#111817]">15 seconds</strong> to throw once their turn starts. If they don&apos;t roll in time, the Banker automatically passes them and moves on to the next bet.
+              Banker Setup uses a <strong className="text-[#111817]">60-second</strong> auto-pass safeguard; Challenger betting and rolling turns use a <strong className="text-[#111817]">15-second</strong> shot clock. Unmatched triplets (like 2-4-6) show <strong className="text-[#111817]">No Point — Roll Again!</strong>
             </p>
           </div>
 
@@ -118,17 +115,17 @@ export function RulesModal({ isOpen, onClose }: RulesModalProps) {
               <span>Play for Fun vs. Play for Money</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              <strong className="text-[#111817]">Play for Fun</strong> has zero points or elimination—just pure bragging rights. In <strong className="text-[#111817]">Play for Money</strong> (up to $100 buy-in), anyone who drops to $0 becomes an <strong className="text-[#111817]">Out — Bystander</strong> until 1 player holds all the cash!
+              <strong className="text-[#111817]">Play for Fun</strong> rolls straight through with zero scorekeeping. In <strong className="text-[#111817]">Play for Money</strong> (up to $100 buy-in), anyone who hits $0 becomes an <strong className="text-[#111817]">Out — Bystander</strong> until 1 player wins the table.
             </p>
           </div>
 
           <div className="bento-card p-4">
             <div className="flex items-center gap-2 font-bold text-[#111817]">
               <ShieldAlert className="h-4 w-4 text-[#6B7280]" aria-hidden="true" />
-              <span>No Point Re-Rolls</span>
+              <span>Table Chat &amp; Animated Gifts</span>
             </div>
             <p className="mt-1.5 text-xs text-[#6B7280] leading-relaxed">
-              Unmatched triplets (like 2-4-6) show <strong className="text-[#111817]">No Point — Roll Again!</strong> so you throw again until a valid hand lands.
+              Use quick banter chips or tap <strong className="text-[#111817]">🎁</strong> in Table Chat to send animated Clovers, Ice Cubes, Cash Showers, Tomatoes, or Mini Crowns straight onto any player&apos;s seat card.
             </p>
           </div>
         </div>

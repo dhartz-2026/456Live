@@ -4,19 +4,27 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
+  appendChatMessageToState,
+  appendSystemChat,
+  BANK_SET_TIMEOUT_MS,
   clampStartingCash,
+  createGiftExchange,
   createInitialTableState,
+  createPlayerChatMessage,
+  getSurvivingPlayers,
+  handleBankTimeoutAction,
+  lockBankPotAction,
   markRollStarted,
   passBankAction,
+  placeChallengerBetAction,
   prepareRollEvent,
   resetMatchForRematch,
   resolveActiveRoll,
-  setBankPotAction,
+  sitOutRoundAction,
   skipChallengerTurnAction,
   startNextRoundState,
-  unlockBankPotAction,
 } from './src/shared/ceeLoEngine.ts';
-import type { StakesMode, TableState } from './src/shared/ceeLoEngine.ts';
+import type { GiftId, StakesMode, TableState } from './src/shared/ceeLoEngine.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -26,6 +34,8 @@ interface RoomRecord {
   clients: Map<string, Set<WebSocket>>;
   rollTimer: ReturnType<typeof setTimeout> | null;
   turnTimer: ReturnType<typeof setTimeout> | null;
+  disconnectGraceTimer: ReturnType<typeof setTimeout> | null;
+  disconnectGracePlayerId: string | null;
   updatedAt: number;
 }
 
@@ -66,35 +76,74 @@ function clearTurnTimer(room: RoomRecord) {
   }
 }
 
-function scheduleChallengerTurnTimer(roomCode: string) {
+function clearDisconnectGraceTimer(room: RoomRecord) {
+  if (room.disconnectGraceTimer) {
+    clearTimeout(room.disconnectGraceTimer);
+    room.disconnectGraceTimer = null;
+  }
+  room.disconnectGracePlayerId = null;
+}
+
+function schedulePhaseTimer(roomCode: string) {
   const room = rooms.get(roomCode);
   if (!room) return;
   clearTurnTimer(room);
 
-  const { phase, turnExpiresAt, activeTurnPlayerId, activeRoll } = room.state;
-  if (
-    phase !== 'challengers_roll' ||
-    !activeTurnPlayerId ||
-    !turnExpiresAt ||
-    activeRoll
-  ) {
-    return;
-  }
+  const {
+    phase,
+    stakesMode,
+    turnExpiresAt,
+    activeTurnPlayerId,
+    activeRoll,
+    bankerHasRolled,
+    players,
+  } = room.state;
+
+  if (!turnExpiresAt || activeRoll) return;
+  if (getSurvivingPlayers(players).length < 2) return;
+
+  const isPhase1Timer =
+    phase === 'PHASE_1_SET_BANK' && stakesMode === 'money';
+  const isPhase2Timer =
+    phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+    stakesMode === 'money' &&
+    Boolean(activeTurnPlayerId);
+  const isPhase3Timer =
+    phase === 'PHASE_3_ROLLING' &&
+    bankerHasRolled &&
+    Boolean(activeTurnPlayerId);
+
+  if (!isPhase1Timer && !isPhase2Timer && !isPhase3Timer) return;
 
   const delayMs = Math.max(50, turnExpiresAt - Date.now());
   room.turnTimer = setTimeout(() => {
     const currentRoom = rooms.get(roomCode);
     if (!currentRoom) return;
     currentRoom.turnTimer = null;
-    if (
-      currentRoom.state.phase !== 'challengers_roll' ||
-      currentRoom.state.activeRoll
-    ) {
+    const s = currentRoom.state;
+    if (s.activeRoll) return;
+
+    if (s.phase === 'PHASE_1_SET_BANK' && s.stakesMode === 'money') {
+      clearDisconnectGraceTimer(currentRoom);
+      currentRoom.state = handleBankTimeoutAction(s, 'timeout');
+      syncRoomState(roomCode);
       return;
     }
 
-    currentRoom.state = skipChallengerTurnAction(currentRoom.state);
-    syncRoomState(roomCode);
+    if (
+      s.phase === 'PHASE_2_CLOCKWISE_BETTING' &&
+      s.stakesMode === 'money' &&
+      s.activeTurnPlayerId
+    ) {
+      currentRoom.state = sitOutRoundAction(s, s.activeTurnPlayerId, true);
+      syncRoomState(roomCode);
+      return;
+    }
+
+    if (s.phase === 'PHASE_3_ROLLING' && s.bankerHasRolled) {
+      currentRoom.state = skipChallengerTurnAction(s);
+      syncRoomState(roomCode);
+    }
   }, delayMs);
 }
 
@@ -106,7 +155,7 @@ function syncRoomState(roomCode: string) {
     type: 'STATE_SYNC',
     state: room.state,
   });
-  scheduleChallengerTurnTimer(roomCode);
+  schedulePhaseTimer(roomCode);
 }
 
 // Cleanup inactive rooms older than 6 hours
@@ -116,6 +165,7 @@ setInterval(() => {
     if (room.updatedAt < cutoff) {
       if (room.rollTimer) clearTimeout(room.rollTimer);
       clearTurnTimer(room);
+      clearDisconnectGraceTimer(room);
       rooms.delete(code);
     }
   }
@@ -158,6 +208,8 @@ async function startServer() {
       clients: new Map(),
       rollTimer: null,
       turnTimer: null,
+      disconnectGraceTimer: null,
+      disconnectGracePlayerId: null,
       updatedAt: Date.now(),
     });
 
@@ -258,39 +310,62 @@ async function startServer() {
               ? 0
               : room.state.startingCash;
 
+          const nextPlayers = [
+            ...room.state.players,
+            {
+              id: clientId,
+              name: nickname,
+              cash: initialCash,
+              eliminated: joinedEliminated,
+              cashLossRollId: null,
+              lastCashDelta: 0,
+              currentBet: 0,
+              online: true,
+              isHost: room.state.players.length === 0,
+              dice: null,
+              outcome: null,
+              roundResult: (joinedEliminated ? 'eliminated' : 'waiting') as TableState['players'][number]['roundResult'],
+              roundDelta: 0,
+              isNextBanker: false,
+              unmatchedCount: 0,
+            },
+          ];
+
+          const nextQueue = nextPlayers
+            .filter((p) => p.id !== room.state.bankerId && !p.eliminated && p.cash >= 0)
+            .map((p) => p.id);
+
+          const shouldStartPhase1Timer =
+            room.state.stakesMode === 'money' &&
+            room.state.phase === 'PHASE_1_SET_BANK' &&
+            !room.state.turnExpiresAt &&
+            nextPlayers.length >= 2;
+
           room.state = {
             ...room.state,
-            players: [
-              ...room.state.players,
-              {
-                id: clientId,
-                name: nickname,
-                cash: initialCash,
-                eliminated: joinedEliminated,
-                cashLossRollId: null,
-                lastCashDelta: 0,
-                currentBet: 0,
-                online: true,
-                isHost: room.state.players.length === 0,
-                dice: null,
-                outcome: null,
-                roundResult: joinedEliminated ? 'eliminated' : 'waiting',
-                roundDelta: 0,
-                isNextBanker: false,
-                unmatchedCount: 0,
-              },
-            ],
+            players: nextPlayers,
+            bettingQueue:
+              room.state.phase === 'PHASE_1_SET_BANK'
+                ? nextQueue
+                : room.state.bettingQueue,
+            turnQueue:
+              room.state.stakesMode === 'fun' &&
+              room.state.phase === 'PHASE_3_ROLLING' &&
+              !room.state.bankerHasRolled
+                ? nextQueue
+                : room.state.turnQueue,
+            turnExpiresAt: shouldStartPhase1Timer
+              ? Date.now() + BANK_SET_TIMEOUT_MS
+              : room.state.turnExpiresAt,
+            chatMessages: appendSystemChat(
+              room.state.chatMessages,
+              `👋 ${nickname} joined the table`
+            ),
           };
-
-          if (room.state.phase === 'banker_roll' && !room.state.bankerHasRolled) {
-            room.state = {
-              ...room.state,
-              turnQueue: room.state.players
-                .filter((p) => p.id !== room.state.bankerId && !p.eliminated)
-                .map((p) => p.id),
-            };
-          }
         } else {
+          if (room.disconnectGracePlayerId === clientId) {
+            clearDisconnectGraceTimer(room);
+          }
           room.state = {
             ...room.state,
             players: room.state.players.map((p) =>
@@ -317,27 +392,39 @@ async function startServer() {
       const room = rooms.get(boundRoomCode);
       if (!room) return;
 
-      if (type === 'SET_BANK_POT') {
+      if (type === 'LOCK_BANK_POT' || type === 'SET_BANK_POT') {
         if (room.state.bankerId !== boundClientId) return;
         const amount = Number(msg.amount);
         if (!Number.isFinite(amount)) return;
-        room.state = setBankPotAction(room.state, amount);
+        clearDisconnectGraceTimer(room);
+        clearTurnTimer(room);
+        room.state = lockBankPotAction(room.state, amount);
         syncRoomState(boundRoomCode);
         return;
       }
 
-      if (type === 'UNLOCK_BANK_POT') {
-        if (room.state.bankerId !== boundClientId) return;
-        room.state = unlockBankPotAction(room.state);
+      if (type === 'PLACE_BET') {
+        if (room.state.activeTurnPlayerId !== boundClientId) return;
+        const amount = Number(msg.amount);
+        if (!Number.isFinite(amount)) return;
+        clearTurnTimer(room);
+        room.state = placeChallengerBetAction(room.state, boundClientId, amount);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
+      if (type === 'SIT_OUT') {
+        if (room.state.activeTurnPlayerId !== boundClientId) return;
+        clearTurnTimer(room);
+        room.state = sitOutRoundAction(room.state, boundClientId, false);
         syncRoomState(boundRoomCode);
         return;
       }
 
       if (type === 'ROLL_DICE') {
+        if (room.state.phase !== 'PHASE_3_ROLLING') return;
         if (room.state.activeTurnPlayerId !== boundClientId) return;
-        const betAmount =
-          typeof msg.betAmount === 'number' ? msg.betAmount : undefined;
-        const rollEvent = prepareRollEvent(room.state, boundClientId, betAmount);
+        const rollEvent = prepareRollEvent(room.state, boundClientId);
         if (!rollEvent) return;
 
         clearTurnTimer(room);
@@ -364,24 +451,16 @@ async function startServer() {
 
       if (type === 'PASS_BANK') {
         if (room.state.bankerId !== boundClientId) return;
-        room.state = passBankAction(room.state);
-        syncRoomState(boundRoomCode);
-        return;
-      }
-
-      if (type === 'PASS_CHALLENGER') {
-        if (room.state.bankerId !== boundClientId) return;
-        if (room.state.phase !== 'challengers_roll' || room.state.activeRoll) return;
-        const expiresAt = room.state.turnExpiresAt;
-        if (!expiresAt || Date.now() < expiresAt - 250) return;
+        clearDisconnectGraceTimer(room);
         clearTurnTimer(room);
-        room.state = skipChallengerTurnAction(room.state);
+        room.state = passBankAction(room.state, 'manual');
         syncRoomState(boundRoomCode);
         return;
       }
 
       if (type === 'NEXT_ROUND') {
         if (room.state.phase !== 'round_summary') return;
+        clearDisconnectGraceTimer(room);
         clearTurnTimer(room);
         room.state = startNextRoundState(room.state);
         syncRoomState(boundRoomCode);
@@ -393,8 +472,50 @@ async function startServer() {
           clearTimeout(room.rollTimer);
           room.rollTimer = null;
         }
+        clearDisconnectGraceTimer(room);
         clearTurnTimer(room);
         room.state = resetMatchForRematch(room.state);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
+      if (type === 'SEND_CHAT') {
+        const sender = room.state.players.find((p) => p.id === boundClientId);
+        if (!sender) return;
+        const rawText = typeof msg.text === 'string' ? msg.text.trim() : '';
+        if (!rawText) return;
+        const chatMsg = createPlayerChatMessage({
+          senderId: sender.id,
+          senderName: sender.name,
+          senderIsBanker: sender.id === room.state.bankerId && !sender.eliminated,
+          text: rawText,
+        });
+        room.state = appendChatMessageToState(room.state, chatMsg);
+        syncRoomState(boundRoomCode);
+        return;
+      }
+
+      if (type === 'SEND_GIFT') {
+        const sender = room.state.players.find((p) => p.id === boundClientId);
+        const targetId = String(msg.targetId || '');
+        const target = room.state.players.find((p) => p.id === targetId);
+        if (!sender || !target) return;
+        const giftId = String(msg.giftId || '') as GiftId;
+        const exchange = createGiftExchange({
+          senderId: sender.id,
+          senderName: sender.name,
+          senderIsBanker: sender.id === room.state.bankerId && !sender.eliminated,
+          targetId: target.id,
+          targetName: target.name,
+          giftId,
+        });
+        if (!exchange) return;
+
+        room.state = appendChatMessageToState(room.state, exchange.chatMessage);
+        broadcastToRoom(boundRoomCode, {
+          type: 'GIFT_SENT',
+          gift: exchange.giftEvent,
+        });
         syncRoomState(boundRoomCode);
         return;
       }
@@ -418,21 +539,68 @@ async function startServer() {
 
     ws.on('close', () => {
       if (!boundRoomCode || !boundClientId) return;
-      const room = rooms.get(boundRoomCode);
+      const roomCode = boundRoomCode;
+      const disconnectedId = boundClientId;
+      const room = rooms.get(roomCode);
       if (!room) return;
 
-      const set = room.clients.get(boundClientId);
+      const set = room.clients.get(disconnectedId);
       if (set) {
         set.delete(ws);
         if (set.size === 0) {
-          room.clients.delete(boundClientId);
+          room.clients.delete(disconnectedId);
           room.state = {
             ...room.state,
             players: room.state.players.map((p) =>
-              p.id === boundClientId ? { ...p, online: false } : p
+              p.id === disconnectedId ? { ...p, online: false } : p
             ),
           };
-          syncRoomState(boundRoomCode);
+
+          // Disconnect Protection: if current Banker disconnects during PHASE_1_SET_BANK,
+          // auto-pass Bank to next connected player with cash after an 8-second grace period.
+          const hasConnectedReplacement = room.state.players.some(
+            (p) =>
+              p.id !== disconnectedId &&
+              p.online &&
+              !p.eliminated &&
+              p.cash > 0
+          );
+
+          if (
+            room.state.stakesMode === 'money' &&
+            room.state.phase === 'PHASE_1_SET_BANK' &&
+            !room.state.bankPotLocked &&
+            room.state.bankerId === disconnectedId &&
+            hasConnectedReplacement
+          ) {
+            clearDisconnectGraceTimer(room);
+            room.disconnectGracePlayerId = disconnectedId;
+            room.disconnectGraceTimer = setTimeout(() => {
+              const currentRoom = rooms.get(roomCode);
+              if (!currentRoom) return;
+              currentRoom.disconnectGraceTimer = null;
+              currentRoom.disconnectGracePlayerId = null;
+
+              const bankerStillOffline = currentRoom.state.players.some(
+                (p) => p.id === disconnectedId && !p.online
+              );
+              if (
+                bankerStillOffline &&
+                currentRoom.state.stakesMode === 'money' &&
+                currentRoom.state.phase === 'PHASE_1_SET_BANK' &&
+                !currentRoom.state.bankPotLocked &&
+                currentRoom.state.bankerId === disconnectedId
+              ) {
+                currentRoom.state = handleBankTimeoutAction(
+                  currentRoom.state,
+                  'disconnect'
+                );
+                syncRoomState(roomCode);
+              }
+            }, 8000);
+          }
+
+          syncRoomState(roomCode);
         }
       }
     });
